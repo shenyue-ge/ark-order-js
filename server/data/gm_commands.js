@@ -324,8 +324,8 @@ module.exports = {
       if (!ctx.S.skinState) ctx.S.skinState = { owned: [], l2dOwned: [] };
       if (!Array.isArray(ctx.S.skinState.owned)) ctx.S.skinState.owned = [];
       if (!Array.isArray(ctx.S.skinState.l2dOwned)) ctx.S.skinState.l2dOwned = [];
-      const changes = [], busy = [];
-      let touched = 0, berserkN = 0;
+      const changes = [], busy = [], berserkSkins = new Set();
+      let touched = 0, berserkN = 0, firstBerserkSid = 0;
       for (const b of ctx.S.servants) {
         // 派遣位/战斗位（status 4/8）与在场单位不动——战斗会话持单位快照，改了也不生效还添乱
         if (CH.isBusy(ctx.S, b)) { busy.push(b.id); continue; }
@@ -340,11 +340,14 @@ module.exports = {
             .map(([id, n]) => ({ id: Number(id), val: n.max }));
           if (berserk) {
             berserkN++;
-            // 2004/2005 节点奖励=狂化皮肤（升级协议 chaos.js 同款收口），GM 直发登记所有权；
-            // 面板下一次打开时经 m_servant_skin_tos / m_skin_live_state_tos 拉到新状态
+            if (!firstBerserkSid) firstBerserkSid = b.id;
+            // 2004/2005 节点奖励=狂化皮肤（升级协议 chaos.js 同款收口），GM 直发登记所有权并补推同步包
             const skin = berserk.skin;
-            if (skin && !ctx.S.skinState.owned.includes(skin)) ctx.S.skinState.owned.push(skin);
-            if (skin && !ctx.S.skinState.l2dOwned.includes(skin)) ctx.S.skinState.l2dOwned.push(skin);
+            if (skin) {
+              if (!ctx.S.skinState.owned.includes(skin)) ctx.S.skinState.owned.push(skin);
+              if (!ctx.S.skinState.l2dOwned.includes(skin)) ctx.S.skinState.l2dOwned.push(skin);
+              berserkSkins.add(skin);
+            }
           }
         }
         CH.normalize(b); // dream_lv / rage_skill / status2 路线位同步（与升级协议同口）
@@ -355,7 +358,12 @@ module.exports = {
       }
       ctx.save();
       if (changes.length) ctx.L.pushServantChanges(ctx.conn, changes);
-      return ctx.ok(`${clear ? '已清空' : '已拉满'} ${touched} 只（狂化路线 ${berserkN} 只，皮肤重开面板可见）`
+      if (berserkSkins.size) {
+        const list = [...berserkSkins];
+        ctx.conn.sendToc('m_servant_active_skin_with_id_toc', { skin_type_id: list, servant_id: firstBerserkSid });
+        for (const skin of list) ctx.conn.sendToc('m_skin_live_state_toc', { id: skin, state: 1 });
+      }
+      return ctx.ok(`${clear ? '已清空' : '已拉满'} ${touched} 只（狂化路线 ${berserkN} 只，皮肤已即时同步）`
         + (busy.length ? `；忙碌跳过 ${busy.length} 只 [${busy.slice(0, 6).join(',')}${busy.length > 6 ? '…' : ''}]` : ''));
     },
   },
@@ -388,7 +396,7 @@ module.exports = {
     name: '设置背包上限', args: '=[分页=]<上限> 分页 1材料/2圣器/4核心/5活动/6礼物/7信仰/9元素（缺省 1）',
     run(ctx, p) {
       const PAGES = { 1: '材料', 2: '圣器', 4: '核心', 5: '活动', 6: '礼物', 7: '信仰', 9: '元素' };
-      const baseOf = pg => (Number(ctx.S.bagSizes[pg]) > 0 ? Number(ctx.S.bagSizes[pg]) : 60);
+      const baseOf = pg => (Number(ctx.S.bagSizes[pg]) > 0 ? Number(ctx.S.bagSizes[pg]) : ctx.L.defaultBagSizeOf(pg));
       if (p[1] === undefined) {
         const cur = Object.entries(PAGES).map(([k, n]) => `${n}${baseOf(+k)}`).join(' / ');
         return ctx.fail(`用法 m21_bag_size=<上限> 或 m21_bag_size=<分页>=<上限>\n当前：${cur}`);

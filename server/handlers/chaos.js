@@ -91,7 +91,12 @@ module.exports = { spendPlan, handlers: {
     if (result.cost[30000003] || result.cost[30000000]) L.pushAssetChange(conn);
     conn.sendToc('m_servant_chaos_upgrade_toc', { servant_id: sid, chaos_id: id, level: result.next });
     pushDetail(conn, b);
-    if (id === 2004) require('./servant').handlers.m_servant_skin_tos(conn, { servant_id: sid });
+    if (id === 2004) {
+      const bSkin = CH.berserkOf(b).skin;
+      require('./servant').handlers.m_servant_skin_tos(conn, { servant_id: sid });
+      // 同 type 多实例场景：m_servant_active_skin_with_id_toc 不弹新皮肤窗，会同步更新客户端已缓存的同 type 全部 ServantSkinVO
+      if (bSkin) conn.sendToc('m_servant_active_skin_with_id_toc', { skin_type_id: [bSkin], servant_id: sid });
+    }
     if (id === 2005) conn.sendToc('m_skin_live_state_toc', { id: CH.berserkOf(b).skin, state: 1 });
     L.log('[chaos] servant=' + sid + ' node=' + id + ' level=' + result.next);
   },

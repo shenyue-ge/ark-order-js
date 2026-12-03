@@ -40,8 +40,7 @@ const equippedBy = gid => {
   return s ? s.id : 0;
 };
 function freeSlots() {
-  const used = S.bagGoods.filter(g => Number(g.bag_type) === 9).length;
-  return Math.max(0, L.bagSizeOf(9) - used);
+  return L.freeBagSlots(9);
 }
 
 // 元素实例 → 客户端 UI 需要的"专属"判定
@@ -72,20 +71,37 @@ module.exports = {
       if (Number(b.element_gid) === gid) { tips(conn, ERR.EQUIPPED); return; }
       // 专属精灵只能装在本体上（客户端 ServantBagPanel.filter 同口径：泛用 || transTypeID == 誓灵 typeId）
       if (isExclusive(g) && Number(g.translate_type) !== Number(b.type)) { tips(conn, ERR.BAD_SERVANT); return; }
-      // 已被别的誓灵占着（一只实例只能装一只）
+      // 已被别的誓灵占着：对齐客户端 ServantBagItemPanel.onClickBtnUse 与 relic.js 口径——
+      // 若原持有者在战斗中（STATUS_BATTLE=8）则拒绝；否则自动从原持有者卸下并转移（静默推 unload_toc，
+      // 客户端 ElementModule u0_0=false 不弹"成功卸下"误导提示）。
       const holder = equippedBy(gid);
-      if (holder && holder !== sid) { tips(conn, ERR.EQUIPPED); return; }
+      let transferredFrom = 0;
+      if (holder && holder !== sid) {
+        const holderServant = S.servants.find(o => Number(o.id) === Number(holder));
+        if (holderServant && (Number(holderServant.status) & 8)) {
+          tips(conn, ERR.EQUIPPED);
+          return;
+        }
+        if (holderServant) {
+          holderServant.element_gid = 0;
+          transferredFrom = holder;
+        }
+      }
 
       const prevGid = Number(b.element_gid) || 0;
       b.element_gid = gid;
       saveState();
-      conn.sendToc('m_element_equip_toc', { servant_id: sid, goods_id: gid, team_id: teamId });
-      // 两件物品的 servant_ids 都变了 → 各推一次（客户端"已装备"角标 + 卸下反查）
+      // 先推 m_goods_update_toc(op=3) 同步 BagVO.useSize 与 servantIDList（对齐三百三十四），再回业务 toc
       const changed = [g];
       const prev = prevGid ? goodsById(prevGid) : null;
       if (prev) changed.push(prev);
       pushGoods(conn, changed, null);
+      if (transferredFrom) {
+        conn.sendToc('m_element_unload_toc', { servant_id: transferredFrom, team_id: teamId });
+      }
+      conn.sendToc('m_element_equip_toc', { servant_id: sid, goods_id: gid, team_id: teamId });
       log(`[element] 装备 sid=${sid}(${b.type}) gid=${gid}(Lv${EL.normLevel(g.level)}${isExclusive(g) ? ' 专属' : ' 泛用'})`
+        + (transferredFrom ? `，从 sid=${transferredFrom} 转移` : '')
         + (prevGid ? `，替换原 gid=${prevGid}` : ''));
     },
 
@@ -99,9 +115,9 @@ module.exports = {
       const gid = Number(b.element_gid);
       b.element_gid = 0;
       saveState();
-      conn.sendToc('m_element_unload_toc', { servant_id: sid, team_id: teamId });
       const g = goodsById(gid);
       if (g) pushGoods(conn, [g], null);
+      conn.sendToc('m_element_unload_toc', { servant_id: sid, team_id: teamId });
       log(`[element] 卸下 sid=${sid} gid=${gid}`);
     },
 
@@ -133,7 +149,8 @@ module.exports = {
       const points = mats.reduce((n, g) => n + EL.normLevel(g.level), 0);
       const need = EL.MERGE_TIMES[lv + 1];
       if (points < need) { reply(conn); return; }                 // 点数不够：客户端 UI 会提示"需要满足升级要求"
-      const gold = mats.length * EL.MERGE_COST;
+      // 与客户端 ElementMergeVO.getNeedMoney() 同口径：getMergeChangeNum() * 500 = Σ材料等级 × 500
+      const gold = points * EL.MERGE_COST;
       // 货币口径（GlobalData.gold = payGold + givenGold ⇒ 面板 lblMoney 是**水晶总量**，
       // 与协会家具制造的 costCrystal 同口径）：先扣赠送（gold_given）再扣付费（gold）。
       // ⚠️ 不能只看 roleAsset.gold —— 存档里 gold 常为 0、水晶全在 gold_given（本档实证）。
@@ -180,12 +197,27 @@ module.exports = {
       target.translate_type = servantType;
       target.translate_times = times + 1;
       target.color = EL.CRYSTAL_COLOR;
+      // 若该泛用精灵正装备在异誓灵身上：转化为专属后已不再归属原誓灵，自动卸下并静默通知客户端，
+      // 避免专属精灵卡死在异主身上（导致战内白板且正主无法装备）。
+      const holder = equippedBy(gid);
+      let unloadedFrom = 0;
+      if (holder) {
+        const holderServant = S.servants.find(o => Number(o.id) === Number(holder));
+        if (holderServant && Number(holderServant.type) !== Number(servantType)) {
+          holderServant.element_gid = 0;
+          unloadedFrom = holder;
+        }
+      }
       saveState();
 
       pushGoods(conn, [target], crystalGone ? [crystal] : null);
       if (!crystalGone) pushGoods(conn, [crystal], null);
+      if (unloadedFrom) {
+        conn.sendToc('m_element_unload_toc', { servant_id: unloadedFrom, team_id: 0 });
+      }
       conn.sendToc('m_element_translate_toc', { goods_id: gid, cost_type: costType });
-      log(`[element] 转化 gid=${gid} → 誓灵 ${servantType} 第 ${times + 1} 次（消耗晶石 ${costType}×1）`);
+      log(`[element] 转化 gid=${gid} → 誓灵 ${servantType} 第 ${times + 1} 次（消耗晶石 ${costType}×1`
+        + (unloadedFrom ? `，自动从异主 sid=${unloadedFrom} 卸下` : '') + '）');
     },
 
     // ---------------- 外形变化 ----------------

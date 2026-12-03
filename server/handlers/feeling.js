@@ -395,10 +395,17 @@ m_servant_pledge_tos(conn, obj) {
     { servant_id: sid, key: CHANGE_ID_PLEDGE_TIME, val: b.pledge_time },
   ]);
   conn.sendToc('m_servant_pledge_toc', { servant_id: sid });
-  // 婚皮联动：该 type 有灵契皮（actItemID==1）时补推皮肤面板数据（m_servant_skin_toc）——
-  // 客户端皮肤 VO 缓存 dataIsOK=true 后不再重拉（全客户端唯一重置点是进化 toc），不推则
-  // 缔结前开过皮肤面板的本会话一直显示"未激活"直到重登。见 servant.js pushMarrySkinRefresh。
-  const skinPushed = require('./servant').pushMarrySkinRefresh(conn, b);
+  // 婚皮联动：该 type 有灵契皮（actItemID==1）时补推皮肤面板数据（m_servant_skin_toc）+
+  // 同 type 多实例激活同步（m_servant_active_skin_with_id_toc），并同步灵契皮肤图鉴红点。
+  const sv = require('./servant');
+  const skinPushed = sv.pushMarrySkinRefresh(conn, b);
+  if (skinPushed) {
+    const hb = require('./handbook');
+    const marrySkins = (sv.SKIN_CFG.types[b.type] || []).filter(s => s.actItemID === 1).map(s => s.skinID);
+    let redDirty = false;
+    for (const skId of marrySkins) if (hb.onSkinObtained(skId)) redDirty = true;
+    if (redDirty) { saveState(); hb.pushSkinRedPoints(conn); }
+  }
   log(`[feeling] 缔结灵契 servant=${sid} type=${b.type} → 羁绊上限 ${FD.FEELING_MAX}→${FD.FEELING_MAX_MARRY}，解锁改昵称/改寄语${skinPushed ? '，灵契皮肤已解锁并补推面板数据' : ''}`);
 },
 // 改寄语（羁绊面板"相守"格，需已缔结灵契）

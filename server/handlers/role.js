@@ -3,7 +3,7 @@ const stateMod = require('../state');
 const { S, STARTER_TYPES, saveState } = stateMod;
 const ACC = require('../accounts');
 const L = require('../lib');
-const { log, defaultFill, sendRoleDetail, bagTypeOf, pushGoodsUpdate, pushAssetChange, VALID_ITEM_TYPES, buildOpenFunctions, pushFunctionList, pushServantChanges, CHANGE_ID_EXP, CHANGE_ID_LEVEL, CHANGE_ID_OVERSTEP, TRAIN, grantGoods } = L; // 解构导入，域内裸调用与单文件时代一致
+const { log, defaultFill, sendRoleDetail, bagTypeOf, pushGoodsUpdate, pushAssetChange, VALID_ITEM_TYPES, buildOpenFunctions, pushFunctionList, pushServantChanges, CHANGE_ID_EXP, CHANGE_ID_LEVEL, CHANGE_ID_STAR, CHANGE_ID_OVERSTEP, CHANGE_ID_SKIN, TRAIN, grantGoods } = L; // 解构导入，域内裸调用与单文件时代一致
 const { pushServantsBrief, makeServantBrief, pushHelperGroup, helperOrderIds } = require('./servant');
 const { isEnemyOnlyServantType } = require('../data/servant_types');
 const { advanceMissions, playedTheaters } = require('./activity');
@@ -279,18 +279,40 @@ function gmDispatch(conn, msg) {
   }
   if (cmd === 'm21_star' && parts.length >= 2) {
     // m21_star=<星级2-5>[=<誓灵id>]：直接置位星级（省略 id = 全部誓灵）。
-    // 自测进化面板/进化皮肤/种族值档位；**不推 m_servants_change_toc**（key=4 是绝对赋值，
-    // 但誓灵列表 VO 只在重拉 brief 时刷新，改完重进誓灵列表即生效）
+    // 通过 m_servants_change_toc(key=4 star / key=6 skinID) 即时同步客户端 VO（旧实现调
+    // m_servants_brief_tos 会命中 D7⑤ 降级为 0 发包），单只模式另补推 m_servant_skin_toc 刷换装页。
     const EV = require('../data/evolution_rules');
+    const SV = require('./servant');
     const st = Math.min(EV.MAX_STAR, Math.max(EV.BASE_STAR, parseInt(parts[1]) || EV.BASE_STAR));
     const id = parts.length >= 3 ? parseInt(parts[2]) : 0;
     const targets = id ? S.servants.filter(b => b.id === id) : S.servants;
     if (!targets.length) { log(`[GM] star 未知誓灵 id=${id}`); return true; }
     const FC = require('../data/fight_core');
-    targets.forEach(b => { b.star = st; });
+    const changes = [];
+    const wantWay = st === EV.BASE_STAR ? 0 : st;
+    targets.forEach(b => {
+      b.star = st;
+      changes.push({ servant_id: b.id, key: CHANGE_ID_STAR, val: st });
+      const skins = (SV.SKIN_CFG && SV.SKIN_CFG.types && SV.SKIN_CFG.types[b.type]) || [];
+      const oldSkin = Number(b.skin_id) || 0;
+      const curEntry = skins.find(s => Number(s.skinID) === oldSkin);
+      const curWay = SV.ordinarySkinWayOf(skins, curEntry);
+      if (curWay === 0 || (curWay >= 3 && curWay <= 5)) {
+        const nextSkin = skins.find(s => SV.ordinarySkinWayOf(skins, s) === wantWay)
+          || skins.find(s => SV.ordinarySkinWayOf(skins, s) === 0);
+        if (nextSkin && Number(nextSkin.skinID) !== oldSkin) {
+          b.skin_id = nextSkin.skinID;
+          changes.push({ servant_id: b.id, key: CHANGE_ID_SKIN, val: b.skin_id });
+        }
+      }
+    });
     saveState();
-    require('./servant').handlers.m_servants_brief_tos(conn); // 重推 brief，列表星星即时刷新
-    log(`[GM] star=${st}★（种族值档位 step${FC.stepOfStar(st)}）影响 ${targets.length} 只誓灵`);    return true;
+    if (changes.length) pushServantChanges(conn, changes);
+    if (id && targets.length === 1) {
+      conn.sendToc('m_servant_skin_toc', SV.skinTocPayload(targets[0], targets[0].id));
+    }
+    log(`[GM] star=${st}★（种族值档位 step${FC.stepOfStar(st)}）影响 ${targets.length} 只誓灵`);
+    return true;
   }
   if (cmd === 'm21_evolution_mats' && parts.length >= 2) {
     // m21_evolution_mats=<誓灵id>：按 CfgServant.starItems 精确补齐该誓灵**当前这一档**进化所缺的材料+金币，
@@ -1266,6 +1288,55 @@ function buildMainAppPages() {
   return pages;
 }
 
+// ---- 系统设置（SettingModule.m_setting_*，CfgSetting isSaveToServer=true 项）----
+// 客户端 ENTER_GAME → SettingMgr.checkIsGetSetting() 必发 m_setting_get_tos{key:0, op_type:1}
+// （打开设置面板也会再发；u0_0 恒 false）。官方 op_type=1 回 m_setting_get_all_toc{data: p_kv[]}，
+// 客户端 SettingModule.m_setting_get_all_toc 同步设置后调用 ServantMgr.switchServantsName()，
+// 按 KEY_SELF=31（默认 1，显示己方誓灵昵称）将已缔结灵契誓灵的 nickName 覆盖到显示用 VO.name。
+// 此前 0 实现落入 fallbackHandler 错回 m_setting_get_toc{data:[]} ⇒ switchServantsName 从不触发
+// ⇒ 重登后所有读 VO.name 的界面全部回落配置默认名。
+function settingKvList() {
+  const merged = Object.assign({}, L.SERVER_SETTING_DEFAULTS);
+  if (S.settings && typeof S.settings === 'object') {
+    for (const [k, v] of Object.entries(S.settings)) {
+      const id = Number(k);
+      const val = Number(v);
+      if (Number.isInteger(id) && id > 0 && Number.isFinite(val)) {
+        merged[id] = Math.trunc(val);
+      }
+    }
+  }
+  return Object.keys(merged)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .map(id => ({ id, val: merged[id] }));
+}
+
+function pushAllSettings(conn) {
+  if (!conn) return;
+  conn.sendToc('m_setting_get_all_toc', { data: settingKvList() });
+}
+
+function applySettingKvItems(items) {
+  if (!S.settings || typeof S.settings !== 'object' || Array.isArray(S.settings)) S.settings = {};
+  let written = 0;
+  let changed = false;
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue;
+    const id = Number(it.id);
+    const val = Number(it.val);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isFinite(val)) continue;
+    const norm = Math.trunc(val);
+    written++;
+    if (S.settings[id] !== norm) {
+      S.settings[id] = norm;
+      changed = true;
+    }
+  }
+  if (changed) saveState();
+  return { written, changed };
+}
+
 module.exports = {
   handlers: {
 m_bgp_login_tos(conn) {
@@ -1286,6 +1357,7 @@ m_auth_key_tos(conn, obj) {
   }
   if (r.legacy) log(`[auth] uid=${uid} 是 APK 写死的 SDK UserID（客户端账号补丁未生效）→ 回落账号 ${r.acc.name}`);
   // 顶号：S 是单例，两条连接跑不同账号会互相写坏存档 —— 后来者赢，旧连接直接断开
+  const prevConn = activeConn;
   if (activeConn && activeConn !== conn && activeConn.sock && !activeConn.sock.destroyed) {
     log('[auth] 已有连接在线，踢掉旧连接');
     try { activeConn.sock.destroy(); } catch (e) { /* 已断开 */ }
@@ -1297,7 +1369,31 @@ m_auth_key_tos(conn, obj) {
   conn.clientSession = String(obj.session_id || '');
   const sw = stateMod.useAccount(r.acc);
   log(`[auth] 登录账号 ${r.acc.name}（${sw.switched ? (sw.created ? '新建' : '切档') : '同账号'}），角色名 ${S.roleName}`);
-  conn.detailSent = false;
+  // 官方重连快路径（三百三十七）：同进程同账号同会话已完整冷登过（FULL_BRIEF_SESSIONS 命中），
+  // 且客户端明确自报 is_reconnect > 0 且未切档 → 回 is_reconnect: 1。
+  // 客户端 LoginModule.m_auth_key_toc 走官方快路径：
+  //   ErrorModule.recieveToc(nil, 0) → m_ack_list_tos → m_ack_list_toc → checkImportProto + RE_CONNECT_SUCCESS
+  // 不再重发 m_role_detail_tos / ENTER_GAME，根治切后台回前台触发 MainModule.showMain() 把主城
+  // MainFunctionPanel 搬回 (0,0) 叠在誓灵/图鉴/3D 场景后方，及顶栏强弹/3D 镜头重置/主城 BGM 强切/
+  // 引导遮罩锁屏/20+ 登录推送重跑/clearImportProto 清空在途关键协议等同族缺陷。
+  // 冷启动（is_reconnect=0）、服务端重启（账本空）、陌生 session 或切档均保守回 0 走完整冷同步。
+  const fastReconnect = !sw.switched && conn.reconnectAuth > 0 && Boolean(conn.clientSession)
+    && FULL_BRIEF_SESSIONS.has(fullBriefKey(conn));
+  conn.detailSent = fastReconnect;
+  if (fastReconnect) {
+    const SV = require('./servant');
+    conn.loginPushesStarted = true;
+    conn.servantsBriefSent = true;
+    conn.servantsBriefCompact = false;
+    conn.settingSynced = prevConn ? Boolean(prevConn.settingSynced) : true;
+    if (prevConn && prevConn.briefedIds && prevConn.accountName === conn.accountName
+        && prevConn.clientSession === conn.clientSession) {
+      conn.briefedIds = new Set(prevConn.briefedIds);
+    } else {
+      conn.briefedIds = new Set();
+      for (const b of SV.briefableServants(S.servants)) conn.briefedIds.add(Number(b.id));
+    }
+  }
   conn.sendToc('m_auth_key_toc', Object.assign(defaultFill('m_auth_key_toc'), {
     succ: 1,
     reason: '',
@@ -1310,9 +1406,19 @@ m_auth_key_tos(conn, obj) {
     server_online_time: Math.floor(Date.now() / 1000),
     role_name: S.roleName,
     token: r.acc.token,
-    is_reconnect: 0,
+    is_reconnect: fastReconnect ? 1 : 0,
     time_offset: 28800,
   }));
+  if (fastReconnect) {
+    const SV = require('./servant');
+    const ids = SV.pushPendingServants(conn);
+    if (ids.length) {
+      try { require('./altar').clearPendingAnnounce(ids); } catch (e) { /* 忽略 */ }
+    }
+    log(`[auth] 官方重连快路径：is_reconnect=1（req=${conn.reconnectAuth} session=${conn.clientSession.slice(0, 8)}），`
+      + `跳过 detail/ENTER_GAME，增量补宣告 ${ids.length} 只`);
+    return;
+  }
   // auth 成功后客户端应回 m_role_detail_tos；若 3 秒未回，服务端主动推送 detail（双保险）
   setTimeout(() => {
     if (!conn.detailSent) {
@@ -1673,6 +1779,59 @@ m_client_info_set_tos(conn, obj) {
   }
   conn.sendToc('m_client_info_set_toc', { id, val });
 },
+// ---- 系统设置协议族（m_setting_get/put_list/put/del/key_num_tos）----
+// op_type=1：客户端 ENTER_GAME 与打开设置页发送，回 m_setting_get_all_toc（真数组 p_kv[]），
+// 同步设置并触发 ServantMgr.switchServantsName() 把已改名誓灵的 nickName 覆盖到 VO.name。
+// op_type!=1：单键查询，按 C1 发单对象 p_kv（SettingMgr.setOneSetting(slot0.data) 直读 .id/.val）。
+m_setting_get_tos(conn, obj) {
+  const opType = Number((obj && obj.op_type) || 0);
+  if (opType === 1) {
+    conn.settingSynced = true;
+    const data = settingKvList();
+    conn.sendToc('m_setting_get_all_toc', { data });
+    log(`[setting] 下发全量设置 ${data.length} 项（KEY_SELF=${L.settingValOf(L.SETTING_KEY_SELF)}）`);
+    return;
+  }
+  const key = Number((obj && obj.key) || 0);
+  const val = L.settingValOf(key);
+  conn.sendToc('m_setting_get_toc', { data: { id: key, val } });
+  log(`[setting] 单键查询 key=${key} → val=${val}`);
+},
+// 批量保存服务端设置（SettingMgr.checkAllModify → sendToModifyArr）：
+// 玩家只改纯本地项（音量/帧率等）时 data_list 为空数组，仍需回 toc 让 backToModifyArr() 清缓存。
+m_setting_put_list_tos(conn, obj) {
+  const list = Array.isArray(obj && obj.data_list) ? obj.data_list : [];
+  const { written, changed } = applySettingKvItems(list);
+  conn.sendToc('m_setting_put_list_toc', { num: written });
+  if (written > 0) {
+    log(`[setting] 保存设置 ${written} 项${changed ? '（已落盘）' : '（无变化）'}：${list.map(x => `${x && x.id}=${x && x.val}`).join(', ')}`);
+  }
+},
+m_setting_put_tos(conn, obj) {
+  const raw = obj && obj.data;
+  const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []);
+  const { written } = applySettingKvItems(list);
+  conn.sendToc('m_setting_put_toc', { num: written });
+},
+m_setting_del_tos(conn, obj) {
+  const raw = obj && obj.key;
+  const list = Array.isArray(raw) ? raw : (raw != null ? [raw] : []);
+  let deleted = 0;
+  if (S.settings && typeof S.settings === 'object') {
+    for (const it of list) {
+      const id = Number(typeof it === 'object' && it !== null ? it.id : it);
+      if (Number.isInteger(id) && id > 0 && Object.prototype.hasOwnProperty.call(S.settings, id)) {
+        delete S.settings[id];
+        deleted++;
+      }
+    }
+    if (deleted > 0) saveState();
+  }
+  conn.sendToc('m_setting_del_toc', { num: deleted });
+},
+m_setting_key_num_tos(conn) {
+  conn.sendToc('m_setting_key_num_toc', { num: settingKvList().length });
+},
 // 新手引导进度上报（客户端 GuideModule.m_role_guide_do_tos）已迁至 handlers/guide.js
 //（2026-09-04 三十九 实装全链路引导：进度跟踪/自设名/选灵/引导二战）。
 // 旧实现回空未完成列表 = "全部完成"口径；guide.js 装配在其后并覆盖同名 handler，
@@ -1682,6 +1841,8 @@ m_client_info_set_tos(conn, obj) {
   handleGmCommand,
   // 供冒烟/探针直接驱动登录推送链（重连快路径的判据在 triggerLoginPushes 里）
   triggerLoginPushes,
+  settingKvList,
+  pushAllSettings,
   // 存量自愈：背包里的誓灵凭证/称号盒死道具 → 真实奖励（冒烟直调）
   scrubLegacyBagRewards,
   FULL_BRIEF_SESSIONS,

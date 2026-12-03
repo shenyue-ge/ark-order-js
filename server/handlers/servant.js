@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { S, saveState, servantBagSize } = require('../state');
 const L = require('../lib');
-const { log, defaultFill, bagTypeOf, pushGoodsUpdate, normSlots, VALID_ITEM_TYPES, pushAssetChange, pushServantChanges, CHANGE_ID_EXP, CHANGE_ID_LEVEL, CHANGE_ID_STATUS, CHANGE_ID_OVERSTEP, TRAIN, grantGoods, relicFieldsOf, faithFieldsOf } = L; // 解构导入，域内裸调用与单文件时代一致
+const { log, defaultFill, bagTypeOf, pushGoodsUpdate, normSlots, VALID_ITEM_TYPES, pushAssetChange, pushServantChanges, CHANGE_ID_EXP, CHANGE_ID_LEVEL, CHANGE_ID_STATUS, CHANGE_ID_OVERSTEP, CHANGE_ID_SKIN, TRAIN, grantGoods, relicFieldsOf, faithFieldsOf } = L; // 解构导入，域内裸调用与单文件时代一致
 const ED = require('../data/energy_data');
 const { energyFieldsOf, energySum, feedGainOf } = ED;
 const FC = require('../data/fight_core');
@@ -684,6 +684,12 @@ function pushServantsBrief(conn, opts) {
     size: S.servantBagSize || 100,
     servants: sent,
   });
+  // 客户端 initServantInfo 重建全部 VO 时只填 nickName 不调 switchName()；
+  // 冷登录由随后到达的 m_setting_get_tos(0,1) → m_setting_get_all_toc 触发 switchServantsName()，
+  // 若会话中途（settingSynced 已置位）经 forceFull 等路径重建全量 VO，需顺带补推一次防止改名回落。
+  if (conn && conn.settingSynced) {
+    try { require('./role').pushAllSettings(conn); } catch (e) { /* 忽略 */ }
+  }
   // 客户端 initServantInfo 每次收 brief 都**整体重建**全部 VO（attr 等字段清零）；
   // 若编队 briefs 已发过（会话中途重推，如 GM 加誓灵），必须紧跟重发一次让客户端
   // updateFormationInfo 在新 VO 上重跑 initByFormation 把 attr/fightSkills 补回来——
@@ -788,6 +794,39 @@ function servantDetailOf(b) {
   });
 }
 
+// 普通/进化皮肤（actItemID===0）的官方 getWayID 归一化：
+// 全库 329 只誓灵中唯独加百列（1141028）在真机 CfgServantSkin 中整体偏移 +1（1/4/5/6，getWayStr 仍为初始/3/4/5星）。
+// 若该 type 的普通皮含 getWayID===1，则减 1 还原到 0/3/4/5；其余 328 只原样返回。
+function ordinarySkinWayOf(list, sk) {
+  if (!sk || Number(sk.actItemID) !== 0) return -1;
+  const w = Number(sk.getWayID);
+  const shifted = Array.isArray(list) && list.some(x => Number(x.actItemID) === 0 && Number(x.getWayID) === 1);
+  return shifted ? w - 1 : w;
+}
+
+// 判定某只誓灵是否允许佩戴指定皮肤（m_servant_change_skin_tos / m_servant_type_change_skin_tos 共用唯一口径）：
+//   - 普通/进化皮（actItemID===0）：归一化 getWayID===0（初始）或 3..5 且星级达标（兼容约战 5 只共用 xxx01 与加百列 1/4/5/6）；
+//   - 灵契皮（actItemID===1）：同 type 已缔结灵契（L.isTypeMarried）或静态 owned；
+//   - 其它付费/活动/狂化皮（actItemID>0）：需在 S.skinState.owned 中。
+function canServantUseSkin(b, skin) {
+  if (!b) return false;
+  const list = SKIN_CFG.types[b.type] || [];
+  const sid = Number(skin) || 0;
+  const matches = list.filter(s => Number(s.skinID) === sid);
+  if (!matches.length) return false;
+  const star = EV.normStar(b.star);
+  const typeMarried = L.isTypeMarried(b.type);
+  const owned = (S.skinState && Array.isArray(S.skinState.owned)) ? S.skinState.owned : [];
+  return matches.some(entry => {
+    if (Number(entry.actItemID) === 0) {
+      const w = ordinarySkinWayOf(list, entry);
+      return w === 0 || (w >= 3 && w <= 5 && star >= w);
+    }
+    if (Number(entry.actItemID) === 1 && typeMarried) return true;
+    return owned.includes(sid);
+  });
+}
+
 // ---- 皮肤面板数据负载（m_servant_skin_tos 回包与缔结灵契后的主动补推共用）----
 // com_skin=已拥有的普通皮肤（初始+按星级的进化皮肤），priv_skin=激活道具皮肤。
 // 灵契皮肤（actItemID==1，getWayID=20，客户端 getWayStr="缔结灵契"）：客户端归属**只**认本协议
@@ -798,17 +837,22 @@ function skinTocPayload(b, sid) {
   const list = (b && SKIN_CFG.types[b.type]) || [];
   const star = EV.normStar(b && b.star);
   const typeMarried = !!(b && L.isTypeMarried(b.type));
+  const owned = (S.skinState && Array.isArray(S.skinState.owned)) ? S.skinState.owned : [];
   const com = [], priv = [];
   for (const sk of list) {
-    if (sk.actItemID > 0) {
-      if (S.skinState.owned.includes(sk.skinID) || (sk.actItemID === 1 && typeMarried)) priv.push(sk.skinID);
-    } else if (sk.getWayID === 0 || (sk.getWayID >= 3 && sk.getWayID <= 5 && star >= sk.getWayID)) {
-      // 初始皮 + 已达星级的进化皮（getWayID 3/4/5 = 三/四/五星进化皮肤）——
-      // 进化 star+1 后客户端把皮肤 VO 标 dataIsOK=false 重发本协议，新皮肤即自动出现
-      com.push(sk.skinID);
+    if (Number(sk.actItemID) > 0) {
+      if (owned.includes(sk.skinID) || (Number(sk.actItemID) === 1 && typeMarried)) {
+        if (!priv.includes(sk.skinID)) priv.push(sk.skinID);
+      }
+    } else {
+      const w = ordinarySkinWayOf(list, sk);
+      if (w === 0 || (w >= 3 && w <= 5 && star >= w)) {
+        // 初始皮 + 已达星级的进化皮（归一化 getWayID 0 / 3..5）
+        if (!com.includes(sk.skinID)) com.push(sk.skinID);
+      }
     }
   }
-  const def = (list.find(s => s.getWayID === 0) || {}).skinID;
+  const def = (list.find(s => ordinarySkinWayOf(list, s) === 0) || {}).skinID;
   const cur = (b && b.skin_id) || def || 0;
   return { servant_id: sid || (b && b.id) || 0, cur_skin: cur, com_skin: com, priv_skin: priv };
 }
@@ -816,11 +860,14 @@ function skinTocPayload(b, sid) {
 // 缔结灵契成功后主动补推皮肤面板数据（仅该 type 有灵契皮时）。
 // 客户端皮肤 VO 缓存 dataIsOK=true 后不再重拉（全客户端唯一重置点是进化 toc），不推的话
 // 缔结前开过皮肤面板的本会话会一直显示"未激活"直到重登；handler 只做 setCurrSkinInfo +
-// updateInfoPanel，无弹窗、无面板互斥。刻意不用 m_servant_shop_active_skin_toc——它会
-// 0.4s 后必弹 NewSkinPanel，可能顶掉正在播放的婚礼 CG（D14 家族风险）。
+// updateInfoPanel，无弹窗、无面板互斥。同时补推一条 m_servant_active_skin_with_id_toc
+//（slot2=nil 不弹新皮肤窗），同步刷新同 type 其它已缓存实例的 ServantSkinVO。
+// 刻意不用 m_servant_shop_active_skin_toc——它会 0.4s 后必弹 NewSkinPanel，可能顶掉婚礼 CG。
 function pushMarrySkinRefresh(conn, b) {
-  if (!b || !(SKIN_CFG.types[b.type] || []).some(s => s.actItemID === 1)) return false;
+  const marryIds = b ? (SKIN_CFG.types[b.type] || []).filter(s => Number(s.actItemID) === 1).map(s => s.skinID) : [];
+  if (!marryIds.length) return false;
   conn.sendToc('m_servant_skin_toc', skinTocPayload(b, b.id));
+  conn.sendToc('m_servant_active_skin_with_id_toc', { skin_type_id: marryIds, servant_id: b.id });
   return true;
 }
 
@@ -1361,24 +1408,37 @@ m_servant_evolution_upgrade_tos(conn, obj) {
   S.bagGoods = S.bagGoods.filter(g => Number(g.cur_num || 0) > 0);
   S.roleAsset.silver = Math.max(0, (S.roleAsset.silver || 0) - plan.cost);
   b.star = plan.next;
-  // 进化 = 外观随星级进阶：当前穿的是本类型普通皮（初始/旧档进化皮，getWayID 0/3/4/5）时
-  // 自动换到新星级的进化皮（CfgServantSkin.getWayID == 新 star；该星无进化皮则保持）。
-  // 付费/活动皮（actItemID>0）不自动覆盖。客户端 evolution toc handler 会把 skin VO 标
-  // dataIsOK=false → 下次皮肤查询回新 cur_skin → updateCurrSkinVO 写 VO.skinID，
-  // 协会/备战立绘即随新形态；战斗 enter_list 的 skin_id 同源（fightServantOf）。
+  // 进化 = 外观随星级进阶：当前穿的是本类型普通皮（初始/旧档进化皮，归一化 getWayID 0/3/4/5）时
+  // 自动换到新星级的进化皮（归一化 getWayID == 新 star；该星无进化皮或同皮如联动则保持）。
+  // 付费/活动/灵契/狂化皮（actItemID>0）不自动覆盖。
+  // ⚠️ 真机 ServantModule.m_servant_skin_toc → ServantMgr.setCurrSkinInfo 只更新 ServantSkinVO
+  // 的"使用中"标记、不写 ServantConfigVO.skinID；m_servant_evolution_upgrade_toc 也不改 skinID。
+  // 因此 b.skin_id 变化时必须在进化回执前推 m_servants_change_toc(key=6 CHANGE_ID_SKIN) 直接同步
+  // VO.skinID（且同时刷新详情页与列表页，不受战斗/派遣态 updateCurrSkinVO 守卫拦截）。
   const skins = SKIN_CFG.types[b.type] || [];
-  const curEntry = skins.find(s => s.skinID === Number(b.skin_id));
-  if (curEntry && curEntry.actItemID === 0 && [0, 3, 4, 5].includes(curEntry.getWayID)) {
-    const nextSkin = skins.find(s => s.actItemID === 0 && s.getWayID === plan.next);
-    if (nextSkin) b.skin_id = nextSkin.skinID;
+  const oldSkin = Number(b.skin_id) || 0;
+  const curEntry = skins.find(s => Number(s.skinID) === oldSkin);
+  const curWay = ordinarySkinWayOf(skins, curEntry);
+  let skinChanged = false;
+  if (curWay === 0 || (curWay >= 3 && curWay <= 5)) {
+    const nextSkin = skins.find(s => ordinarySkinWayOf(skins, s) === plan.next);
+    if (nextSkin && Number(nextSkin.skinID) !== oldSkin) {
+      b.skin_id = nextSkin.skinID;
+      skinChanged = true;
+    }
   }
   saveState();
-  // 推送顺序：材料 → 货币 → 进化回执（回执触发客户端 star+1 与结果面板，必须最后）
+  // 推送顺序：材料 → 货币 → 皮肤变更（+名气 diff）→ 进化回执（回执触发客户端 star+1 与结果面板，必须最后）
   if (updated.length) pushGoodsUpdate(conn, updated, 3);
   if (removed.length) pushGoodsUpdate(conn, removed, 2);
   pushAssetChange(conn);
-  // 名气（誓灵培养面快照）含星级；进化后重算并 diff 推送
-  try { require('./altar').pushFameUpdates(conn); } catch (e) { /* 名气推送失败不阻塞进化 */ }
+  if (skinChanged) {
+    // pushServantChanges 内部已触发 altar.pushFameUpdates + moment.checkUnlocks
+    pushServantChanges(conn, [{ servant_id: sid, key: CHANGE_ID_SKIN, val: b.skin_id }]);
+  } else {
+    // 名气（誓灵培养面快照）含星级；未换皮时仍须单独 diff 推送名气
+    try { require('./altar').pushFameUpdates(conn); } catch (e) { /* 名气推送失败不阻塞进化 */ }
+  }
   // 图鉴条目的 star = 该类型最高星（进化皮肤按 getStep(star) 选图），重推红点/列表由客户端下次拉取
   conn.sendToc('m_servant_evolution_upgrade_toc', { servant_id: sid });
   log(`[evolution] 进化 servant=${sid} type=${b.type} ${before}★→${plan.next}★ 金币-${plan.cost} 材料 `
@@ -1434,38 +1494,52 @@ m_role_freeshop_get_goods_tos(conn, obj) {
     }
   }
 },
-// 换装（皮肤面板点已拥有皮肤的"换装"）：回显后客户端 updateCurrSkinVO 更新 VO 与誓灵 skin_id
+// 换装（皮肤面板点已拥有皮肤的"换装"）：校验通过后落盘并先推 CHANGE_ID_SKIN(key=6)
+//（绕开客户端 updateCurrSkinVO 对战斗/派遣态跳过写 VO.skinID 的限制，并同步刷新 ServantListPanel），
+// 再回显 m_servant_change_skin_toc 弹「换装成功」并更新 ServantSkinVO；被拒时回官方 439001/439002 禁发同名 toc。
 m_servant_change_skin_tos(conn, obj) {
-  const sid = (obj && obj.servant_id) || 0;
+  const sid = Number((obj && obj.servant_id) || 0);
   const skin = Number((obj && obj.skin_type_id) || 0);
   const op = (obj && obj.op_type) == null ? 1 : obj.op_type;
   const b = S.servants.find(s => s.id === sid);
-  let ok = false;
-  if (b) {
-    const entry = (SKIN_CFG.types[b.type] || []).find(s => s.skinID === skin);
-    // 进化皮（getWayID 3/4/5）必须星级达标才允许换上——否则未进化就能穿高阶立绘，
-    // 与 m_servant_skin_toc 下发的 com_skin 口径脱钩；
-    // 灵契皮（actItemID==1）按"该 type 已缔结"派生放行，与 priv_skin 下发口径同源
-    const starOk = !entry || entry.getWayID < 3 || entry.getWayID > 5 || EV.normStar(b.star) >= entry.getWayID;
-    const marryOk = !!(entry && entry.actItemID === 1 && L.isTypeMarried(b.type));
-    if (entry && starOk && (entry.actItemID === 0 || S.skinState.owned.includes(skin) || marryOk)) {
-      b.skin_id = skin;
-      saveState();
-      ok = true;
-    }
+  if (!b) {
+    conn.sendToc('m_common_tips_toc', { code: 439002 });
+    log(`[skin] 换装被拒（439002 找不到誓灵）servant=${sid} skin=${skin}`);
+    return;
   }
+  if (!canServantUseSkin(b, skin)) {
+    conn.sendToc('m_common_tips_toc', { code: 439001 });
+    log(`[skin] 换装被拒（439001 皮肤不属于该誓灵或未激活）servant=${sid} type=${b.type} star=${b.star} skin=${skin}`);
+    return;
+  }
+  b.skin_id = skin;
+  saveState();
+  pushServantChanges(conn, [{ servant_id: sid, key: CHANGE_ID_SKIN, val: skin }]);
   conn.sendToc('m_servant_change_skin_toc', { servant_id: sid, skin_type_id: skin, op_type: op });
-  log(ok ? `[skin] 换装 servant=${sid} skin=${skin}` : `[skin] 换装被拒（皮肤不属于该誓灵或未激活）servant=${sid} skin=${skin}`);
+  log(`[skin] 换装 servant=${sid} skin=${skin}`);
 },
-// 按类型换装（新皮肤获得面板"换上看看"）：更新该类型全部誓灵的当前皮肤
+// 按类型换装（新皮肤获得面板"换上看看"）：校验归属与解锁状态后更新该类型全部符合条件的誓灵，
+// 并补推 CHANGE_ID_SKIN(key=6) 防止战斗/派遣态实例 VO.skinID 与 ServantSkinVO 撕裂。
 m_servant_type_change_skin_tos(conn, obj) {
   const typeId = Number((obj && obj.servant_type_id) || 0);
   const skin = Number((obj && obj.skin_type_id) || 0);
-  let n = 0;
-  S.servants.forEach(s => { if (s.type === typeId) { s.skin_id = skin; n++; } });
-  if (n) saveState();
+  const sameType = S.servants.filter(s => s.type === typeId);
+  if (!sameType.length) {
+    conn.sendToc('m_common_tips_toc', { code: 439002 });
+    log(`[skin] 按类型换装被拒（439002 未持有该类型誓灵）type=${typeId} skin=${skin}`);
+    return;
+  }
+  const eligible = sameType.filter(s => canServantUseSkin(s, skin));
+  if (!eligible.length) {
+    conn.sendToc('m_common_tips_toc', { code: 439001 });
+    log(`[skin] 按类型换装被拒（439001 皮肤不属于该类型或未激活）type=${typeId} skin=${skin}`);
+    return;
+  }
+  for (const s of eligible) s.skin_id = skin;
+  saveState();
+  pushServantChanges(conn, eligible.map(s => ({ servant_id: s.id, key: CHANGE_ID_SKIN, val: skin })));
   conn.sendToc('m_servant_type_change_skin_toc', { servant_type_id: typeId, skin_type_id: skin });
-  log(`[skin] 按类型换装 type=${typeId} skin=${skin}（${n} 只誓灵）`);
+  log(`[skin] 按类型换装 type=${typeId} skin=${skin}（${eligible.length} 只誓灵）`);
 },
 // Live2D 状态查询：客户端 updateHasOwnLive2d(id, state==1 or state==3) 写入"拥有 Live2D"缓存，
 // 之后 isRealShowLive2d = 拥有缓存 and 本地开关设置——开关/立绘切换全依赖它。
@@ -1876,7 +1950,7 @@ m_servant_decompose_tos(conn, obj) {
 // 玩家在设置里改看板娘组：保存并回显。
 // 客户端 updateHelpGroup 语义：helper = 组首位——若记录的看板娘被移出组，跟随回退到新组首位
   },
-  buildFormation: buildFormation, pushTeamReset: pushTeamReset, battleRosterOf: battleRosterOf, teamServantOf: teamServantOf, makeServantBrief: makeServantBrief, pushServantsBrief: pushServantsBrief, pushHelperGroup: pushHelperGroup, helperOrderIds: helperOrderIds, sendFormationBriefs: sendFormationBriefs, servantDetailOf: servantDetailOf, SKIN_CFG: SKIN_CFG, skinToServantType: skinToServantType, skinGainServantFlag: skinGainServantFlag, scrubServantRefs: scrubServantRefs, skinTocPayload: skinTocPayload, pushMarrySkinRefresh: pushMarrySkinRefresh,
+  buildFormation: buildFormation, pushTeamReset: pushTeamReset, battleRosterOf: battleRosterOf, teamServantOf: teamServantOf, makeServantBrief: makeServantBrief, pushServantsBrief: pushServantsBrief, pushHelperGroup: pushHelperGroup, helperOrderIds: helperOrderIds, sendFormationBriefs: sendFormationBriefs, servantDetailOf: servantDetailOf, SKIN_CFG: SKIN_CFG, skinToServantType: skinToServantType, skinGainServantFlag: skinGainServantFlag, ordinarySkinWayOf: ordinarySkinWayOf, canServantUseSkin: canServantUseSkin, scrubServantRefs: scrubServantRefs, skinTocPayload: skinTocPayload, pushMarrySkinRefresh: pushMarrySkinRefresh,
   briefedIds: briefedIds, pushPendingServants: pushPendingServants, grantServantBrief: grantServantBrief, briefableServants: briefableServants,
   pendingBriefServants: pendingBriefServants,
   pushLineupInfo: pushLineupInfo, pushLineupIfChanged: pushLineupIfChanged, unlockedLineups: unlockedLineups,

@@ -223,6 +223,8 @@ function checkOnSendProto()
 	psInstallExCopyTimesPatch()
 	psInstallMysteryGiftCanUsePatch()
 	psInstallSkinLive2dSetPatch()
+	psInstallElementCrystalBoxPatch()
+	psInstallReconnectShowMainPatch()
 
 	if curStatus ~= STATE_CONNECTED and canReconnect and alwaysTrue then
 		reconnState = reconnStateManual
@@ -1957,4 +1959,184 @@ function psInstallSkinLive2dSetPatch()
 	end
 	psSkinL2dSetInstalled = true
 	print("PS-SKIN-L2D-SET: live2dSet 注入 284500111/284300211（KR 官方定位）")
+end
+
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- PS-ELEMENT-CRYSTAL-BOX（2026-12-03 三百三十五）：元素晶石礼包（20000916）前端补齐 63/63 晶石。
+--
+-- 背景：商店 5 常驻售卖 20000916「元素晶石礼包」，服务端 item_exchange_data.js 已于
+--   d74c579 补齐全部 63 种晶石，但客户端 BagMatExchangePanel 读本地字节码配置
+--   CfgItemsExtra.bagMatExchangeArr[20000916].goods（仅含旧批 35 种晶石 + 泛用型 71000001），
+--   导致雪女/女娲/千户/尤莉/克塔亚特/奈亚/解慕漱/河伯/桓雄/虎儿/点兔/次元料理/Mea/Aqua 等
+--   28 只新批次角色的晶石在礼包面板里完全看不见。
+--
+-- 修法：向 CfgItemsExtra.bagMatExchangeArr[20000916].goods 增量注入缺失的 28 条 {id, 1, 1}
+--   （保留既有顺序，将泛用型 71000001 留在末尾；ItemConfig.initItems 缓存的是表引用，
+--   先注后读都立即可见；ConfigMgr 未就绪时 pcall 安全跳过，下个 checkOnSendProto tick 重试）。
+-- ═══════════════════════════════════════════════════════════════════════════
+local psElementCrystalBoxInstalled = false
+
+function psInstallElementCrystalBoxPatch()
+	if psElementCrystalBoxInstalled then
+		return
+	end
+	local CM = rawget(_G, "ConfigMgr")
+	if type(CM) ~= "table" or type(CM.getConfig) ~= "function" then
+		return
+	end
+	local ok, cfg = pcall(CM.getConfig, "CfgItemsExtra")
+	if not ok or type(cfg) ~= "table" or type(cfg.bagMatExchangeArr) ~= "table" then
+		return
+	end
+	local box = cfg.bagMatExchangeArr[20000916]
+	if type(box) ~= "table" or type(box.goods) ~= "table" then
+		return
+	end
+	local goods = box.goods
+	local have = {}
+	for _, entry in ipairs(goods) do
+		if type(entry) == "table" and entry[1] then
+			have[entry[1]] = true
+		end
+	end
+	local extra = {
+		72000009, 72000010, 72000014, 72000015, 72000022,
+		72000036, 72000037, 72000041, 72000042, 72000043,
+		72000044, 72000045, 72000046, 72000047, 72000050,
+		72000051, 72000052, 72000053, 72000054, 72000055,
+		72000056, 72000057, 72000058, 72000059, 72000060,
+		72000061, 72000062, 72000063
+	}
+	local added = 0
+	for _, cid in ipairs(extra) do
+		if not have[cid] then
+			local n = #goods
+			if n >= 1 and type(goods[n]) == "table" and goods[n][1] == 71000001 then
+				table.insert(goods, n, { cid, 1, 1 })
+			else
+				table.insert(goods, { cid, 1, 1 })
+			end
+			have[cid] = true
+			added = added + 1
+		end
+	end
+	psElementCrystalBoxInstalled = true
+	print("PS-ELEMENT-CRYSTAL-BOX: 20000916 补齐 " .. tostring(added) .. " 种晶石（共 " .. tostring(#goods) .. " 项）")
+end
+
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- PS-RECONNECT-SHOWMAIN（2026-12-03 三百三十七）：切后台重连极端退回冷同步时的 UI/BGM/遮罩兜底。
+--
+-- 背景：正常同进程切后台重连由服务端 m_auth_key_toc 返回 is_reconnect=1 走官方快路径
+--   （ErrorModule.recieveToc(nil,0) → m_ack_list_tos/toc），不再派发 ENTER_GAME；
+--   但若 Android 长时间挂起杀掉并重启 psnode 子进程（服务端会话账本清空），重连会保守退回
+--   is_reconnect=0 → m_role_detail_toc → ENTER_GAME → GuideModule.enterMainPanel()：
+--     1) MainModule.showMain() 无参调用 openFunctionPanel()，无视 WindowsManager.hasFullPanel()
+--        直接把主城 MainFunctionPanel 从 (10000,10000) 搬回 (0,0)，插在 MainBgPanel(3000) 与
+--        誓灵/图鉴/3D场景面板(4100+) 之间，导致界面半覆盖在主城上，同时 openPanel() 绕过 52 面板
+--        隐藏顶栏表与鉴赏模式把顶栏强行顶出；
+--     2) AudioModule.delayPlayMainBGM() 0.8s 后强行将战斗/协会/小地图 BGM 切回主城曲；
+--     3) 新手期（组 52 未完成）二次重入 enterMainPanel(false) 会盖 GuideMgr.showHideMask(true) 锁死点击。
+--
+-- 修法（A3 晚绑定全过，全部按模块表名解析，只查 rawget(_G,...) 绝不 require）：
+--   · MainModule.showMain(skipFunc)：仅当 skipFunc 为假且处于战斗或已有全屏面板时跳过（传 true 的
+--     战后恢复链 CopyModule/CopyUtil/FightNavModule 原样透传）；
+--   · GuideModule.enterMainPanel(finishRelic)：仅当 isEnterMainPanel() 已为真（二次重入）时，
+--     在战斗/全屏面板下跳过，停在主城时抑制 showHideMask(true)；首次冷登录完全不变；
+--   · AudioModule.delayPlayMainBGM()：战斗或已有全屏面板时跳过，避免覆盖当前场景 BGM。
+-- ═══════════════════════════════════════════════════════════════════════════
+local psShowMainWrapped = false
+local psEnterMainWrapped = false
+local psDelayBgmWrapped = false
+local psReconnectShowMainInstalled = false
+
+local function psIsInPanelOrFight()
+	local SUM = rawget(_G, "SceneUnitManager")
+	if type(SUM) == "table" and SUM.isInFightScene then
+		return true, true, false
+	end
+	local WM = rawget(_G, "WindowsManager")
+	if type(WM) == "table" and type(WM.hasFullPanel) == "function" then
+		local ok, hasFull = pcall(WM.hasFullPanel)
+		if ok and hasFull then
+			return true, false, true
+		end
+	end
+	return false, false, false
+end
+
+function psInstallReconnectShowMainPatch()
+	if psReconnectShowMainInstalled then
+		return
+	end
+
+	if not psShowMainWrapped then
+		local MM = rawget(_G, "MainModule")
+		if type(MM) == "table" and type(MM.showMain) == "function" then
+			local origShowMain = MM.showMain
+			MM.showMain = function(skipFunctionPanel)
+				if (skipFunctionPanel or false) == false then
+					local busy, inFight, hasFull = psIsInPanelOrFight()
+					if busy then
+						print("PS-RECONNECT-SHOWMAIN skip showMain inFight=" .. tostring(inFight) .. " hasFull=" .. tostring(hasFull))
+						return
+					end
+				end
+				return origShowMain(skipFunctionPanel)
+			end
+			psShowMainWrapped = true
+		end
+	end
+
+	if not psEnterMainWrapped then
+		local GM = rawget(_G, "GuideModule")
+		if type(GM) == "table" and type(GM.enterMainPanel) == "function" then
+			local origEnterMain = GM.enterMainPanel
+			GM.enterMainPanel = function(isFinishRelic)
+				local alreadyEntered = false
+				if type(GM.isEnterMainPanel) == "function" then
+					local okE, val = pcall(GM.isEnterMainPanel)
+					if okE and val then
+						alreadyEntered = true
+					end
+				end
+				if alreadyEntered then
+					local busy, inFight, hasFull = psIsInPanelOrFight()
+					if busy then
+						print("PS-RECONNECT-SHOWMAIN skip enterMainPanel inFight=" .. tostring(inFight) .. " hasFull=" .. tostring(hasFull))
+						return
+					end
+					if (isFinishRelic or false) == false then
+						print("PS-RECONNECT-SHOWMAIN suppress guide hideMask on re-entry")
+						isFinishRelic = true
+					end
+				end
+				return origEnterMain(isFinishRelic)
+			end
+			psEnterMainWrapped = true
+		end
+	end
+
+	if not psDelayBgmWrapped then
+		local AM = rawget(_G, "AudioModule")
+		if type(AM) == "table" and type(AM.delayPlayMainBGM) == "function" then
+			local origDelayBgm = AM.delayPlayMainBGM
+			AM.delayPlayMainBGM = function(...)
+				local busy, inFight, hasFull = psIsInPanelOrFight()
+				if busy then
+					print("PS-RECONNECT-SHOWMAIN skip delayPlayMainBGM inFight=" .. tostring(inFight) .. " hasFull=" .. tostring(hasFull))
+					return
+				end
+				return origDelayBgm(...)
+			end
+			psDelayBgmWrapped = true
+		end
+	end
+
+	if psShowMainWrapped and psEnterMainWrapped and psDelayBgmWrapped then
+		psReconnectShowMainInstalled = true
+		print("PS-RECONNECT-SHOWMAIN-INSTALLED")
+	end
 end

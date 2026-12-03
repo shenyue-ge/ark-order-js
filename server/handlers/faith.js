@@ -42,6 +42,15 @@ function pushGoodsEquip(conn, gid) {
     equip_servants: packedServantIds([gid]),
   });
 }
+// 同步客户端物品装备态 + BagVO.useSize（装备 -1 / 卸下 +1）：
+// 真机 BagVO.lua 实证：仅 m_goods_update_toc(op=3) → BagVO.updateItem 会对比新旧
+// servant_ids 更新 useSize；m_goods_equip_toc 只改 servantIDList、不动 useSize。
+// 必须在 m_faith_*_toc 与 m_goods_equip_toc 之前发送，保证 updateItem 捕获旧→新变化且面板实时拿到新 isEquip()。
+function pushGoodsEquipState(conn, gids) {
+  const uniq = [...new Set((gids || []).map(Number).filter(n => n > 0))];
+  const list = uniq.map(goodsOfGid).filter(Boolean);
+  if (list.length) pushGoodsUpdate(conn, list, 3);
+}
 
 // ---- 信仰装备槽读写 ----
 // 套装归属唯一口径 = FD.faithSlotsOf：
@@ -129,15 +138,9 @@ function pushEquipInfo(conn, sid, teamId) {
   });
 }
 
-// ---- 信仰背包容量（已装备的不占容量，与客户端文案一致）----
+// ---- 信仰背包容量（统一走 L.freeBagSlots(7)，已装备的不占容量）----
 function faithFreeSlots() {
-  const equipped = new Set();
-  for (const b of S.servants) {
-    Object.values(b.faiths || {}).forEach(g => equipped.add(Number(g)));
-    Object.values(b.faithTeams || {}).forEach(t => Object.values(t || {}).forEach(g => equipped.add(Number(g))));
-  }
-  const used = S.bagGoods.filter(x => Number(x.bag_type) === 7 && !equipped.has(Number(x.id))).length;
-  return Math.max(0, L.bagSizeOf(7) - used);
+  return L.freeBagSlots(7);
 }
 
 // ---- 方案（plan）----
@@ -198,6 +201,8 @@ m_faith_equip_tos(conn, obj) {
   slots[pos] = gid;
   touched.push(gid);
   saveState();
+  // 先推 op=3 同步 BagVO.useSize 与 isEquip()，再回 equip_toc 刷新面板，最后补 goods_equip
+  pushGoodsEquipState(conn, touched);
   // 回包（客户端 updateFaith(id=pos→gid, pos)）：id=信仰 gid、pos=槽位
   conn.sendToc('m_faith_equip_toc', {
     id: gid, servant_id: sid, pos, team_id: teamId,
@@ -220,6 +225,7 @@ m_faith_unload_tos(conn, obj) {
   const b = servantOf(holder.sid);
   if (b) delete slotsOf(b, holder.teamId, true)[holder.pos];
   saveState();
+  pushGoodsEquipState(conn, [gid]);
   conn.sendToc('m_faith_unload_toc', {
     id: gid, servant_id: holder.sid, pos: holder.pos, team_id: holder.teamId, line: [],
   });
@@ -236,6 +242,7 @@ m_faith_unload_all_tos(conn, obj) {
   const removed = Object.values(slots).map(Number).filter(n => n > 0);
   for (const pos of Object.keys(slots)) delete slots[pos];
   saveState();
+  pushGoodsEquipState(conn, removed);
   conn.sendToc('m_faith_unload_all_toc', { servant_id: sid, team_id: teamId });
   for (const g of removed) pushGoodsEquip(conn, g);
   log(`[faith] 全卸 servant=${sid} team=${teamId} 共 ${removed.length} 个`);
@@ -375,11 +382,24 @@ m_faith_decompose_tos(conn, obj) {
   const ids = (Array.isArray(obj && obj.ids) ? obj.ids : []).map(Number).filter(n => n > 0);
   const done = [];
   const removedGoods = [];
+  const seen = new Set();
   let total = 0;
+  let rejectCode = 0;
   for (const gid of ids) {
+    if (seen.has(gid)) continue;
+    seen.add(gid);
     const g = goodsOfGid(gid);
     if (!g || !FD.isFaithType(g.type_id)) continue;
-    if (isEquippedAnywhere(gid)) { log(`[faith] 分解跳过已装备 goods=${gid}`); continue; }
+    if (g.lock === 1 || g.isLock) {
+      log(`[faith] 分解跳过已锁定信仰 goods=${gid}`);
+      if (!rejectCode) rejectCode = 31064; // 道具已被锁定
+      continue;
+    }
+    if (isEquippedAnywhere(gid)) {
+      log(`[faith] 分解跳过已装备 goods=${gid}`);
+      if (!rejectCode) rejectCode = 854002; // 有信仰处于被装备状态
+      continue;
+    }
     total += FD.decomposeExpOf(g, g.type_id);
     S.bagGoods.splice(S.bagGoods.indexOf(g), 1);
     removedGoods.push(g);
@@ -391,6 +411,7 @@ m_faith_decompose_tos(conn, obj) {
     pushGoodsUpdate(conn, removedGoods, 2);
     log(`[faith] 分解 ${done.length} 个 → 灵光 +${total}`);
   }
+  if (rejectCode) conn.sendToc('m_common_tips_toc', { code: rejectCode });
   // toc 只带 ids（客户端 updateFaithPopupPanel("updateBag") 重刷背包）
   conn.sendToc('m_faith_decompose_toc', { ids: done });
 },
@@ -414,8 +435,8 @@ m_faith_summon_tos(conn, obj) {
   const free = faithFreeSlots();
   const n = Math.min(times, free);
   if (n <= 0) {
-    conn.sendToc('m_common_error_toc', { code: 31045 }); // 背包已满，不能使用道具
-    log('[faith] 召唤被拒：信仰背包已满');
+    conn.sendToc('m_common_error_toc', { code: L.bagFullErrorCode(7) }); // 71：信仰背包已满，请先整理背包之后再操作
+    log('[faith] 召唤被拒：信仰背包已满（code=71）');
     return;
   }
   const useClip = Math.min(n, haveClip);              // 抵扣券按实际抽数抵扣
@@ -534,6 +555,7 @@ m_faith_plan_use_tos(conn, obj) {
     updates.push({ id: Number(p.id), val: pos, type: gid });
   }
   saveState();
+  pushGoodsEquipState(conn, [...touched]);
   conn.sendToc('m_faith_plan_use_toc', { id });
   // 方案内容变了 → plan_update_toc 让客户端同步方案内的 pos→gid
   if (updates.length) conn.sendToc('m_faith_plan_update_toc', { update: updates });

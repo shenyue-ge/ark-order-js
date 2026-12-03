@@ -195,6 +195,10 @@ const freshState = () => ({
   // 个人简介（m_role_profile_intro_tos，二百八十一顺手闭环）：登录链 m_role_profile_info_toc
   // 的 intro 字段此前写死 ''——简介永远空、修改协议未实现
   profileIntro: '',
+  // 玩家系统设置（m_setting_get/put_list_tos，CfgSetting isSaveToServer=true 项：21..24/30/31 KEY_SELF/32 KEY_OTHER）：
+  // 登录 ENTER_GAME 客户端主动发 m_setting_get_tos(0,1)，服务端回 m_setting_get_all_toc 同步设置并触发
+  // ServantMgr.switchServantsName() 把已改名誓灵的 nickName 覆盖到显示用 VO.name。
+  settings: {},
 });
 
 const S = freshState();
@@ -531,6 +535,17 @@ function loadState() {
     }
     // 个人简介（二百八十一）：非字符串归空
     S.profileIntro = (typeof s.profileIntro === 'string') ? s.profileIntro.slice(0, 100) : '';
+    // 玩家系统设置（m_setting_*）：只保留合法正整数键与有限整数值
+    {
+      const raw = (s.settings && typeof s.settings === 'object' && !Array.isArray(s.settings)) ? s.settings : {};
+      const cleaned = {};
+      for (const [k, v] of Object.entries(raw)) {
+        const id = Number(k);
+        const val = Number(v);
+        if (Number.isInteger(id) && id > 0 && Number.isFinite(val)) cleaned[id] = Math.trunc(val);
+      }
+      S.settings = cleaned;
+    }
     S.nextGoodsId = s.nextGoodsId || 1;
     S.musicState = s.musicState || { scores: {}, today: 0 };
     S.clientInfo = s.clientInfo || {}; // 客户端信息位 {id: val}（id=1053 主线副本页"活动好感位引导已开"，见 handlers/role.js client_info）
@@ -967,10 +982,24 @@ function loadState() {
     });
     if (split.length) { S.bagGoods.push(...split); log(`[state] 圣器/核心堆叠迁移：拆出 ${split.length} 个实例`); }
     // 装备引用了已不在包内的物品 → 清装备态（防 detail 下发悬空 gid）
+    const seenElemGids = new Set();
     S.servants.forEach(b => {
       if (b.relic_gid && !S.bagGoods.some(g => Number(g.id) === Number(b.relic_gid))) b.relic_gid = 0;
-      // 元素精灵（bag_type 9）：索引里没有该 gid → 视为未携带
-      if (b.element_gid && !S.bagGoods.some(g => Number(g.id) === Number(b.element_gid))) b.element_gid = 0;
+      // 元素精灵（bag_type 9）：悬空 gid / 专属归属错配（旧版异主转化残留）/ 重复归属 → 自愈清 0
+      if (b.element_gid) {
+        const egid = Number(b.element_gid);
+        const elg = S.bagGoods.find(g => Number(g.id) === egid);
+        const mismatch = !!elg && Number(elg.translate_type) > 0 && Number(elg.translate_type) !== Number(b.type);
+        if (!elg || mismatch || seenElemGids.has(egid)) {
+          if (mismatch || seenElemGids.has(egid)) {
+            log(`[state] 自愈元素精灵归属：sid=${b.id}(${b.type}) 卸下 gid=${egid}（${mismatch ? `专属目标=${elg.translate_type}` : '重复归属'}）`);
+            dirtySave = true;
+          }
+          b.element_gid = 0;
+        } else {
+          seenElemGids.add(egid);
+        }
+      }
       for (const k of Object.keys(b.cores || {})) {
         if (!S.bagGoods.some(g => Number(g.id) === Number(b.cores[k]))) delete b.cores[k];
       }
@@ -1239,7 +1268,7 @@ function saveState(opts) {
   }
   if (opts && opts.defer && !(opts.force)) return;
   try {
-    const payload = JSON.stringify({ servants: S.servants, helperIdList: S.helperIdList, formations: S.formations, bagSizes: S.bagSizes, servantBagSize: S.servantBagSize || 100, mapProgress: S.mapProgress, dormState: S.dormState, skinState: S.skinState, helperState: S.helperState, themeState: S.themeState, medalState: S.medalState, mainAppLayout: S.mainAppLayout, nextServantId: S.nextServantId, bagGoods: S.bagGoods, nextGoodsId: S.nextGoodsId, musicState: S.musicState, jumpState: S.jumpState, candyState: S.candyState, roleAsset: S.roleAsset, theaterState: S.theaterState, missionState: S.missionState, familyState: S.familyState, vitState: S.vitState, lineupState: S.lineupState, arkState: S.arkState, altarState: S.altarState, shopState: S.shopState, handbookState: S.handbookState, dreamState: S.dreamState, dailyCopyState: S.dailyCopyState, exState: S.exState, storyState: S.storyState, feelingState: S.feelingState, summonState: S.summonState, dareState: S.dareState, achvState: S.achvState, towerState: S.towerState, towerRecords: S.towerRecords, guideState: S.guideState, elementActivated: S.elementActivated || 0, growState: S.growState, momentState: S.momentState, actExtraState: S.actExtraState, signState: S.signState, collabState: S.collabState, levelRewardState: S.levelRewardState, actFavorState: S.actFavorState, copyRewardState: S.copyRewardState, faithState: S.faithState, aiState: S.aiState, letterState: S.letterState, titleState: S.titleState, artworkState: S.artworkState, headState: S.headState, showTeamState: S.showTeamState, profileIntro: S.profileIntro, migrations: S.migrations, roleName: S.roleName });
+    const payload = JSON.stringify({ servants: S.servants, helperIdList: S.helperIdList, formations: S.formations, bagSizes: S.bagSizes, servantBagSize: S.servantBagSize || 100, mapProgress: S.mapProgress, dormState: S.dormState, skinState: S.skinState, helperState: S.helperState, themeState: S.themeState, medalState: S.medalState, mainAppLayout: S.mainAppLayout, nextServantId: S.nextServantId, bagGoods: S.bagGoods, nextGoodsId: S.nextGoodsId, musicState: S.musicState, jumpState: S.jumpState, candyState: S.candyState, roleAsset: S.roleAsset, theaterState: S.theaterState, missionState: S.missionState, familyState: S.familyState, vitState: S.vitState, lineupState: S.lineupState, arkState: S.arkState, altarState: S.altarState, shopState: S.shopState, handbookState: S.handbookState, dreamState: S.dreamState, dailyCopyState: S.dailyCopyState, exState: S.exState, storyState: S.storyState, feelingState: S.feelingState, summonState: S.summonState, dareState: S.dareState, achvState: S.achvState, towerState: S.towerState, towerRecords: S.towerRecords, guideState: S.guideState, elementActivated: S.elementActivated || 0, growState: S.growState, momentState: S.momentState, actExtraState: S.actExtraState, signState: S.signState, collabState: S.collabState, levelRewardState: S.levelRewardState, actFavorState: S.actFavorState, copyRewardState: S.copyRewardState, faithState: S.faithState, aiState: S.aiState, letterState: S.letterState, titleState: S.titleState, artworkState: S.artworkState, headState: S.headState, showTeamState: S.showTeamState, profileIntro: S.profileIntro, settings: S.settings, migrations: S.migrations, roleName: S.roleName });
     const dir = path.dirname(stateFile);
     fs.mkdirSync(dir, { recursive: true });
     // 同一事件链中多个 handler 可能重复调用 saveState；内容未变化时跳过重复同步写入。

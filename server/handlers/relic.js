@@ -27,6 +27,13 @@ function pushGoodsEquip(conn, gid) {
     equip_servants: packedServantIds([gid]),
   });
 }
+// 同步客户端物品装备态 + BagVO.useSize（装备 -1 / 卸下 +1）：
+// 仅 m_goods_update_toc(op=3) → BagVO.updateItem 会增减客户端 useSize；须排在 equip_toc/goods_equip 之前。
+function pushGoodsEquipState(conn, gids) {
+  const uniq = [...new Set((gids || []).map(Number).filter(n => n > 0))];
+  const list = uniq.map(goodsOfGid).filter(Boolean);
+  if (list.length) pushGoodsUpdate(conn, list, 3);
+}
 
 const isEquippedAnywhere = gid => equipOwnersOfGid(gid).length > 0;
 
@@ -57,12 +64,15 @@ m_servant_relic_equip_tos(conn, obj) {
     conn.sendToc('m_common_reply_toc', { proto_id: 0 });
     return;
   }
+  const oldGid = Number(b.relic_gid) || 0;
   stripGoodsFromServants(gid, sid); // 兜底清旧持有者（正常流程客户端会先卸）
   b.relic_gid = gid;
   saveState();
+  const touched = (oldGid && oldGid !== gid) ? [oldGid, gid] : [gid];
+  pushGoodsEquipState(conn, touched);
   conn.sendToc('m_servant_relic_equip_toc', { servant_id: sid, goods_id: gid, team_id: teamId });
-  pushGoodsEquip(conn, gid);
-  log(`[relic] 圣器装备 servant=${sid} type=${g.type_id} goods=${gid}`);
+  for (const g2 of touched) pushGoodsEquip(conn, g2);
+  log(`[relic] 圣器装备 servant=${sid} type=${g.type_id} goods=${gid}${oldGid && oldGid !== gid ? `（顶掉旧圣器 ${oldGid}）` : ''}`);
 },
 m_servant_relic_unload_tos(conn, obj) {
   const sid = Number((obj && obj.servant_id) || 0);
@@ -72,10 +82,11 @@ m_servant_relic_unload_tos(conn, obj) {
   if (b && gid) {
     b.relic_gid = 0;
     saveState();
-    if (goodsOfGid(gid)) pushGoodsEquip(conn, gid);
+    pushGoodsEquipState(conn, [gid]);
     log(`[relic] 圣器卸下 servant=${sid} goods=${gid}`);
   }
   conn.sendToc('m_servant_relic_unload_toc', { servant_id: sid, team_id: teamId });
+  if (b && gid && goodsOfGid(gid)) pushGoodsEquip(conn, gid);
 },
 // ---- 能力核心装备/卸下（每属性槽 1 个；goods_id=0 一键装备，opt=1 全卸）----
 m_servant_power_relic_equip_tos(conn, obj) {
@@ -117,6 +128,7 @@ m_servant_power_relic_equip_tos(conn, obj) {
     touchedGids.push(gid);
   }
   saveState();
+  pushGoodsEquipState(conn, touchedGids);
   // 回包 power_relic：该誓灵当前全部核心（客户端 updateServantPowerRelic 逐个 setPropRelic）
   conn.sendToc('m_servant_power_relic_equip_toc', {
     power_relic: [{ servant_id: sid, goods_id: Object.values(b.cores).map(Number) }],
@@ -144,6 +156,7 @@ m_servant_power_relic_unload_tos(conn, obj) {
     b.cores = {};
   }
   saveState();
+  pushGoodsEquipState(conn, removed);
   // 回包携带"被卸下的核心列表"——客户端 isEquip=0 分支按 gid 反查属性码逐槽 clearPropRelic
   conn.sendToc('m_servant_power_relic_unload_toc', {
     opt,
@@ -196,15 +209,34 @@ m_relic_upgrade_tos(conn, obj) {
   reply(Number(g.level) || 1);
 },
 // ---- 核心分解（回核心晶组；客户端面板按 decomposeItem[color] 预览）----
+// 官方错误码（CfgErrorCode 19400x）：194001 找不到核心 / 194002 核心被携带 / 194003 核心被锁定 / 194004 非核心杂质
 m_relic_decompose_tos(conn, obj) {
   const relics = (Array.isArray(obj && obj.relics) ? obj.relics : []).map(Number).filter(n => n > 0);
   const items = {};   // typeId → 数量
   const removedGoods = [];
   const done = [];
+  const seen = new Set();
+  let rejectCode = 0;
   for (const gid of relics) {
+    if (seen.has(gid)) continue;
+    seen.add(gid);
     const g = goodsOfGid(gid);
-    if (!g) continue;
-    if (isEquippedAnywhere(gid)) { log(`[relic] 分解跳过已装备物品 goods=${gid}`); continue; }
+    if (!g) { if (!rejectCode) rejectCode = 194001; continue; }
+    if (!RD.isCoreType(g.type_id)) {
+      log(`[relic] 分解跳过非核心物品 goods=${gid} type=${g.type_id}`);
+      if (!rejectCode) rejectCode = 194004;
+      continue;
+    }
+    if (g.lock === 1 || g.isLock) {
+      log(`[relic] 分解跳过已锁定核心 goods=${gid}`);
+      if (!rejectCode) rejectCode = 194003;
+      continue;
+    }
+    if (isEquippedAnywhere(gid)) {
+      log(`[relic] 分解跳过已装备物品 goods=${gid}`);
+      if (!rejectCode) rejectCode = 194002;
+      continue;
+    }
     const info = RD.infoOfType(g.type_id);
     if (!info) continue;
     for (const [matType, num] of Object.entries(RD.decomposeItems(info.color))) {
@@ -222,6 +254,7 @@ m_relic_decompose_tos(conn, obj) {
     if (granted.length) pushGoodsUpdate(conn, granted, 3);
     log(`[relic] 分解 ${done.length} 个 → ${JSON.stringify(items)}`);
   }
+  if (rejectCode) conn.sendToc('m_common_tips_toc', { code: rejectCode });
   conn.sendToc('m_relic_decompose_toc', {
     relics: done,
     items: Object.entries(items).map(([id, val]) => ({ id: Number(id), val })),

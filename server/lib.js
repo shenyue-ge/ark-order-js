@@ -14,7 +14,7 @@ const GD = require('./data/guide_data');
 // 誓灵字段变更推送（ServantConst key：1=exp 2=level 3=status 4=star 5=overstep 6=skin 7=feeling…）
 // 客户端 m_servants_change_toc 逐条 set VO 字段（level 变更自动记 lastLevel 供升级动画），
 // 顺序约定：先 exp 后 level（lastExp/lastLevel 都能正确记到旧值）
-const CHANGE_ID_EXP = 1, CHANGE_ID_LEVEL = 2, CHANGE_ID_STATUS = 3, CHANGE_ID_OVERSTEP = 5;
+const CHANGE_ID_EXP = 1, CHANGE_ID_LEVEL = 2, CHANGE_ID_STATUS = 3, CHANGE_ID_STAR = 4, CHANGE_ID_OVERSTEP = 5, CHANGE_ID_SKIN = 6;
 function pushServantChanges(conn, changes) {
   conn.sendToc('m_servants_change_toc', { changes });
   // 誓灵培养面变化（等级/星级/突破）→ 名气可能变化，diff 推祭坛 fame update
@@ -347,6 +347,12 @@ function elementSpecOf(g) {
     face,
   };
 }
+// p_goods.status（long，1-indexed bit：bit1=BagConst.STATE_LOCK(1)，bit2=BagConst.STATE_FAVORITE(2)）
+// 客户端 BaseItemVO.setDbInfo 与 BagModule.m_goods_set_status_toc 均按该位图读取 isLock / isFavorite。
+function goodsStatusOf(g) {
+  if (!g) return 0;
+  return ((g.lock === 1 || g.isLock) ? 1 : 0) | ((g.favorite === 1 || g.isFavorite) ? 2 : 0);
+}
 function goodsPGoods(g, ownersByGid) {
   const indexed = ownersByGid && typeof ownersByGid === 'object';
   // bag 9（元素）也带装备者：客户端 isEquip/isEquipAll 靠它，且 BagUtil.unloadAll 按它反解卸下
@@ -359,6 +365,7 @@ function goodsPGoods(g, ownersByGid) {
     bag_type: g.bag_type,
     type_id: g.type_id,
     cur_num: g.cur_num,
+    status: goodsStatusOf(g),
     servant_ids: owners.map(sid => BigInt(sid) * 100000n),
   };
   if (g.bag_type === 9 || EL.isElementItem(g.type_id)) {
@@ -576,16 +583,41 @@ function normSlots(arr) {
   return a;
 }
 
-// 背包容量：扩容过的用存档值，其余初始 60。
+// 背包容量：扩容过的用存档值；信仰背包（7，客户端无扩容入口）默认 500，其余初始 60。
 // 星图基建加成：40 背包扩建（材料 bag_type 1）+5 格/级、41 背包扩建II（圣器/核心 bag_type 2/4）+5 格/级
+const DEFAULT_BAG_SIZE = { 7: 500 };
+function defaultBagSizeOf(type) {
+  return DEFAULT_BAG_SIZE[Number(type)] || 60;
+}
 function bagSizeOf(type) {
-  const base = Number(S.bagSizes[type]) > 0 ? Number(S.bagSizes[type]) : 60;
+  const t = Number(type);
+  const base = Number(S.bagSizes[t]) > 0 ? Number(S.bagSizes[t]) : defaultBagSizeOf(t);
   try {
     const GR = require('./handlers/grow'); // 延迟 require 解 lib↔grow 循环依赖
-    if (type === 1) return base + GR.starLv(40) * 5;
-    if (type === 2 || type === 4) return base + GR.starLv(41) * 5;
+    if (t === 1) return base + GR.starLv(40) * 5;
+    if (t === 2 || t === 4) return base + GR.starLv(41) * 5;
   } catch (e) { /* 循环依赖窗口期按无加成计 */ }
   return base;
+}
+
+// 装备类分页（圣器 2 / 核心 4 / 信仰 7 / 元素 9）：客户端 BagVO.addItem/updateItem 对
+// servant_ids 非空的实例不计入 useSize（"已装备的不占容量"）。全服剩余格数与满包错误码收口于此，
+// 杜绝 vit/bag/element/faith 四处各写各的导致口径漂移。
+const EQUIP_BAG_TYPES = new Set([2, 4, 7, 9]);
+const BAG_FULL_ERROR_CODE = { 1: 20, 2: 58, 4: 61, 7: 71, 9: 77 };
+function bagFullErrorCode(bt) {
+  return BAG_FULL_ERROR_CODE[Number(bt)] || 31045;
+}
+function freeBagSlots(bt) {
+  const t = Number(bt);
+  const owners = EQUIP_BAG_TYPES.has(t) ? buildEquipOwnersIndex() : null;
+  let used = 0;
+  for (const x of S.bagGoods) {
+    if (!x || Number(x.bag_type) !== t) continue;
+    if (owners && owners[Number(x.id)] && owners[Number(x.id)].length > 0) continue;
+    used++;
+  }
+  return Math.max(0, bagSizeOf(t) - used);
 }
 
 // 战斗点 id：地图级 id（*100）→ 首个道中战斗（*101）。
@@ -776,9 +808,34 @@ function pushFamilyBanTime(conn) {
   });
 }
 
+// ---- 系统设置（CfgSetting.allSettingArr 中 isSaveToServer=true 项，与 SettingConst 一一对应）----
+// 21 完成派遣 / 22 演武刷新 / 23 活动消息 / 24 休息勿扰 / 30 限时活动 /
+// 31 KEY_SELF(显示己方誓灵昵称，默认 1) / 32 KEY_OTHER(显示他人誓灵昵称，默认 1)
+const SETTING_KEY_SELF = 31;
+const SERVER_SETTING_DEFAULTS = { 21: 1, 22: 1, 23: 1, 24: 0, 30: 1, 31: 1, 32: 1 };
+function settingValOf(key) {
+  const k = Number(key);
+  if (S.settings && Object.prototype.hasOwnProperty.call(S.settings, k)) {
+    const v = Number(S.settings[k]);
+    if (Number.isFinite(v)) return Math.trunc(v);
+  }
+  return Object.prototype.hasOwnProperty.call(SERVER_SETTING_DEFAULTS, k) ? SERVER_SETTING_DEFAULTS[k] : 0;
+}
+function showSelfNickname() {
+  return settingValOf(SETTING_KEY_SELF) === 1;
+}
+// 战斗单位/结算/塔详情等服务端直出誓灵名统一出口：
+// 尊重玩家「显示己方誓灵昵称」(KEY_SELF=31) 开关；关或未改名时发空串，由客户端回落配置默认名。
+function servantDisplayName(b) {
+  if (!b || !showSelfNickname()) return '';
+  return typeof b.name === 'string' ? b.name : '';
+}
+
 module.exports = { log, defaultFill, roleId, buildRoleData, sendRoleDetail,
-  VALID_ITEM_TYPES, bagTypeOf, isRealGift, goodsPGoods, pushGoodsUpdate, normSlots, bagSizeOf, pushAssetChange,
-  pushServantChanges, CHANGE_ID_EXP, CHANGE_ID_LEVEL, CHANGE_ID_STATUS, CHANGE_ID_OVERSTEP, TRAIN, isTypeMarried,
+  VALID_ITEM_TYPES, bagTypeOf, isRealGift, goodsStatusOf, goodsPGoods, pushGoodsUpdate, normSlots,
+  DEFAULT_BAG_SIZE, defaultBagSizeOf, bagSizeOf, EQUIP_BAG_TYPES, BAG_FULL_ERROR_CODE, bagFullErrorCode, freeBagSlots,
+  pushAssetChange,
+  pushServantChanges, CHANGE_ID_EXP, CHANGE_ID_LEVEL, CHANGE_ID_STATUS, CHANGE_ID_STAR, CHANGE_ID_OVERSTEP, CHANGE_ID_SKIN, TRAIN, isTypeMarried,
   ROLE_LEVEL, applyRoleExpGain, pushRoleExpChange, pushRoleLevelup, grantRoleExp,
   progressOf, buildOpenFunctions, pushFunctionList, pushFunctionUpdate, elementActivated,
   GUIDE_ELEMENT_ACT, elementSpecOf,
@@ -786,4 +843,5 @@ module.exports = { log, defaultFill, roleId, buildRoleData, sendRoleDetail,
   scoreIdOfItem, grantScoreItem,
   equipOwnersOfGid, buildEquipOwnersIndex, grantGoods, relicFieldsOf, faithFieldsOf, helperOrderIds,
   powerRelicList, DEAD_BOX_SUBSTITUTE, substituteBoxTypeId,
-  stripGoodsFromServants };
+  stripGoodsFromServants,
+  SETTING_KEY_SELF, SERVER_SETTING_DEFAULTS, settingValOf, showSelfNickname, servantDisplayName };

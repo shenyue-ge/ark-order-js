@@ -184,12 +184,7 @@ function grantItemRewards(conn, rewards, times) {
 // 这批箱子 CfgItems.data = {}（产出在官方服务端），此前服务端没有产出表 → 点开箱后只回
 // m_common_reply_toc，客户端毫无反应（2026-09-12 真机日志实证）。
 // 产出表见 data/relic_box_data.js（按箱子短描述还原：Lv 档位 + 权重）。
-const BAG_FULL_CODE = 31045; // CfgErrorCode「背包已满，不能使用道具」（type=TIP → 客户端弹 Tips）
-// 圣器(2)/核心(4)/信仰(7) 每个实例占 1 格，开箱前先算剩余空间
-function freeSlots(bt) {
-  const used = S.bagGoods.filter(x => Number(x.bag_type) === Number(bt)).length;
-  return Math.max(0, bagSizeOf(bt) - used);
-}
+const BAG_FULL_CODE = 31045; // 兜底通用满包码；分包优先走 L.bagFullErrorCode（20/58/61/71/77）
 // 誓灵产出（神迹箱 / 神秘箱子的「概率获得誓灵」）：与 summon.js 同口径
 //   makeServantBrief 建卡 → 入 S.servants → m_servant_update_toc{new, reward_type=5}
 //   （reward_type=5 = ServantConst.REWARD_TYPE_SUMMON → 客户端 ServantMgr.addServant + OutCardMgr 展示队列）
@@ -228,9 +223,11 @@ function openRelicBox(conn, g, want) {
     && !(gs.done || []).includes(GD.GUIDE_BOX_FIXED_UNTIL_GROUP)) ? GD.GUIDE_BOX_FIXED_CORE : 0;
   const opened = [];
   const servants = [];
+  const skinTocs = [];
   let totalVit = 0, totalSilver = 0, totalGold = 0, totalRoleExp = 0;
   const aggregatedItems = {}; // { typeId: num }
   let used = 0;
+  let blockedBagType = 0;
 
   for (let i = 0; i < times; i++) {
     const r = BD.rollBox(typeId);
@@ -245,16 +242,21 @@ function openRelicBox(conn, g, want) {
       continue;
     }
 
-    // 皮肤产出
+    // 皮肤产出（随机皮肤箱直接激活皮肤并推 m_servant_shop_active_skin_toc，不再往背包塞死皮肤道具）
     if (r.kind === 'skin') {
       if (r.skinId) {
         if (!S.skinState) S.skinState = { owned: [] };
         if (!S.skinState.owned) S.skinState.owned = [];
-        if (!S.skinState.owned.includes(r.skinId)) S.skinState.owned.push(r.skinId);
+        const hadSkinBefore = S.skinState.owned.includes(r.skinId);
+        if (!hadSkinBefore) S.skinState.owned.push(r.skinId);
+        const SV = require('./servant');
+        skinTocs.push({
+          skin_type_id: r.skinId,
+          gain_live: 0,
+          gain_servant: SV.skinGainServantFlag(r.skinId, hadSkinBefore),
+        });
       }
       if (r.itemId) {
-        const got = grantGoods(r.itemId, 1, conn);
-        opened.push(...got);
         aggregatedItems[r.itemId] = (aggregatedItems[r.itemId] || 0) + 1;
       }
       used++;
@@ -278,10 +280,13 @@ function openRelicBox(conn, g, want) {
       continue;
     }
 
-    // 单个物品/圣器/核心/信仰
+    // 单个物品/圣器/核心/信仰/元素
     const rid = guideFixed || r.typeId;
     const bt = bagTypeOf(rid);
-    if ((bt === 2 || bt === 4 || bt === 7) && freeSlots(bt) <= 0) break; // 圣器/核心/信仰背包满：停止，不吞箱
+    if (L.EQUIP_BAG_TYPES.has(bt) && L.freeBagSlots(bt) <= 0) {
+      blockedBagType = bt;
+      break; // 圣器/核心/信仰/元素背包满（仅计未装备）：停止，不吞箱
+    }
     const got = grantGoods(rid, r.count || 1, conn);
     // level 覆盖只用于核心（color-2 = 核心初始 Lv）；信仰有自身的等级表（FaithVO.lv = spec_data.level，
     // 一律从 Lv1 起），若沿用 color-2 会让紫箱开出 Lv2、金箱开出 Lv3 信仰，与描述"稀有度"不符。
@@ -292,8 +297,9 @@ function openRelicBox(conn, g, want) {
   }
 
   if (used <= 0) {
-    conn.sendToc('m_common_error_toc', { code: BAG_FULL_CODE });
-    log(`[bag] 开箱 ${typeId} 被拒：圣器/核心/信仰背包已满（剩余 0 格）`);
+    const code = blockedBagType ? L.bagFullErrorCode(blockedBagType) : BAG_FULL_CODE;
+    conn.sendToc('m_common_error_toc', { code });
+    log(`[bag] 开箱 ${typeId} 被拒：背包(${blockedBagType || '?'})已满（剩余 0 格，code=${code}）`);
     return true; // 已回包，别再走通用分支
   }
 
@@ -308,7 +314,17 @@ function openRelicBox(conn, g, want) {
 
   // 产出**数据包**（type=3）：grantGoods 只进服务端存档，客户端 BagMgr 全靠推送同步——
   // 缺这条则背包/核心选择列表里永远没有刚开出的圣器/核心。
-  if (opened.length) pushGoodsUpdate(conn, opened, 3);
+  // 堆叠类道具批量开箱（如迷之闪耀结晶 10 连）多次命中同一 type_id 会返回同一对象引用，按 id 去重避免重复发包。
+  const dedupedOpened = [];
+  const seenOpenedIds = new Set();
+  for (const x of opened) {
+    if (!x) continue;
+    const key = Number(x.id);
+    if (key > 0 && seenOpenedIds.has(key)) continue;
+    if (key > 0) seenOpenedIds.add(key);
+    dedupedOpened.push(x);
+  }
+  if (dedupedOpened.length) pushGoodsUpdate(conn, dedupedOpened, 3);
 
   // 奖励弹窗载体：客户端 m_goods_update_toc 仅 type=1(GOODS_OP_NEW) 才 openGetItemsPanel
   // （UPDATE 分支只改背包数据），不弹窗"开箱"看起来就像没反应。先落数据再补 type=1 弹窗。
@@ -328,19 +344,80 @@ function openRelicBox(conn, g, want) {
   }
   if (popupGoods.length) pushGoodsUpdate(conn, popupGoods, 1);
 
+  let hbSkinDirty = false;
+  if (skinTocs.length) {
+    const hb = require('./handbook');
+    for (const stoc of skinTocs) {
+      if (hb.onSkinObtained(stoc.skin_type_id)) hbSkinDirty = true;
+    }
+  }
   saveState();
+  for (const stoc of skinTocs) conn.sendToc('m_servant_shop_active_skin_toc', stoc);
+  if (hbSkinDirty) require('./handbook').pushSkinRedPoints(conn);
   conn.sendToc('m_item_use_toc', {
     gid: g.id, rest: delBox ? 0 : g.cur_num, usenum: used,
     type_id: typeId, op_type: 0,
   });
 
-  const goodsDesc = opened.map(x => `${BD.nameOf(x.type_id)}${x.level > 1 ? `(Lv${x.level})` : ''}`);
+  const goodsDesc = dedupedOpened.map(x => `${BD.nameOf(x.type_id)}${x.level > 1 ? `(Lv${x.level})` : ''}`);
   if (servants.length) servants.forEach(n => goodsDesc.push(`誓灵·${n}`));
+  if (skinTocs.length) skinTocs.forEach(s => goodsDesc.push(`皮肤·${s.skin_type_id}`));
   if (totalGold) goodsDesc.push(`水晶+${totalGold}`);
   if (totalSilver) goodsDesc.push(`金币+${totalSilver}`);
   if (totalVit) goodsDesc.push(`体力+${totalVit}`);
   log(`[bag] 开箱 ${typeId}×${used}：获得 ${goodsDesc.join(' ') || '(无)'}`
     + (guideFixed ? '（引导期固定生命核心）' : ''));
+  return true;
+}
+
+// ---- 皮肤道具（22001xxx，link=1, form=3, data={}）背包使用激活 ----
+// 老存档/自选皮肤箱/GM m21_goods 落进背包的皮肤道具，此前因 CfgItems.data={} 点「使用」静默无效。
+// 使用后激活对应 skinId、推 m_servant_shop_active_skin_toc（gain_servant 对齐三档契约）并消耗道具。
+function resolveSkinIdOfItem(itemId) {
+  const id = Number(itemId);
+  if (!(id >= 22000000 && id < 23000000)) return 0;
+  const HD = require('../data/handbook_data');
+  const th = (HD.THEME_SKINS || []).find(s => Number(s.item) === id);
+  if (th && th.skin) return Number(th.skin);
+  const SV = require('./servant');
+  const mapped = SV.SKIN_CFG && SV.SKIN_CFG.itemToSkin && SV.SKIN_CFG.itemToSkin[String(id)];
+  if (mapped) return Number(mapped);
+  for (const arr of Object.values((SV.SKIN_CFG && SV.SKIN_CFG.types) || {})) {
+    const it = Array.isArray(arr) && arr.find(x => Number(x.actItemID) === id);
+    if (it && it.skinID) return Number(it.skinID);
+  }
+  return 0;
+}
+function useSkinItem(conn, g, want, opType) {
+  const typeId = Number(g.type_id);
+  const skinId = resolveSkinIdOfItem(typeId);
+  if (!skinId) return false;
+  const cur = Number(g.cur_num) || 0;
+  const times = Math.min(Math.max(1, Number(want) || 1), cur);
+  if (times <= 0) return false;
+  if (!S.skinState) S.skinState = { owned: [] };
+  if (!S.skinState.owned) S.skinState.owned = [];
+  const hadSkinBefore = S.skinState.owned.includes(skinId);
+  if (!hadSkinBefore) S.skinState.owned.push(skinId);
+  g.cur_num = cur - times;
+  const del = g.cur_num <= 0;
+  if (del) S.bagGoods = S.bagGoods.filter(x => x !== g);
+  const hb = require('./handbook');
+  const hbSkinDirty = hb.onSkinObtained(skinId);
+  saveState();
+  pushGoodsUpdate(conn, [g], del ? 2 : 3);
+  const SV = require('./servant');
+  conn.sendToc('m_servant_shop_active_skin_toc', {
+    skin_type_id: skinId,
+    gain_live: 0,
+    gain_servant: SV.skinGainServantFlag(skinId, hadSkinBefore),
+  });
+  if (hbSkinDirty) hb.pushSkinRedPoints(conn);
+  conn.sendToc('m_item_use_toc', {
+    gid: g.id, rest: del ? 0 : g.cur_num, usenum: times,
+    type_id: typeId, op_type: opType || 0,
+  });
+  log(`[bag] 使用皮肤道具 ${typeId}×${times} → 激活皮肤 ${skinId}${hadSkinBefore ? '（已拥有）' : ''}`);
   return true;
 }
 
@@ -395,21 +472,20 @@ function openMysteryGift(conn, g, want) {
 // 官方按钮发 m21_goods=50000000=100=50000001=100=50000002=100——三个扩容道具各 100 个；
 // 但 CfgItems 里三者 link=0，客户端 BaseItemVO.canUse=link~=0 ⇒ 「使用」按钮永不出现，
 // 道具发出来就是死物（role.js 按精确签名截胡到本函数，不再发道具）。
-// 语义：材料/圣器/核心背包与誓灵小屋各 +500（对应 100 个 × 每个 +5），复用官方扩容回执实时刷新。
+// 语义：材料/圣器/核心/信仰/元素背包与誓灵小屋各 +500，复用官方扩容回执实时刷新。
 // 存的是 base（bagSizeOf 的星图活加成不吸收），推送/回执报有效值。
 function applyPanelExpand500(conn) {
   const STEP = 500;
-  const baseRaw = pg => (Number(S.bagSizes[pg]) > 0 ? Number(S.bagSizes[pg]) : 60);
-  for (const pg of [1, 2, 4]) S.bagSizes[pg] = baseRaw(pg) + STEP;
+  const EXPAND_PAGES = [1, 2, 4, 7, 9];
+  const baseRaw = pg => (Number(S.bagSizes[pg]) > 0 ? Number(S.bagSizes[pg]) : L.defaultBagSizeOf(pg));
+  for (const pg of EXPAND_PAGES) S.bagSizes[pg] = baseRaw(pg) + STEP;
   S.servantBagSize = (typeof S.servantBagSize === 'number' && S.servantBagSize > 0 ? S.servantBagSize : 100) + STEP;
   saveState();
-  conn.sendToc('m_extend_bag_toc', { bag_type: 1, content: bagSizeOf(1) });
-  conn.sendToc('m_extend_bag_toc', { bag_type: 2, content: bagSizeOf(2) });
-  conn.sendToc('m_extend_bag_toc', { bag_type: 4, content: bagSizeOf(4) });
+  for (const pg of EXPAND_PAGES) conn.sendToc('m_extend_bag_toc', { bag_type: pg, content: bagSizeOf(pg) });
   conn.sendToc('m_servant_list_extend_toc', { size: S.servantBagSize });
-  log(`[GM] 面板扩容500：材料→${bagSizeOf(1)} 圣器/核心→${bagSizeOf(2)} 誓灵小屋→${S.servantBagSize}`);
-  return `材料/圣器/核心背包与誓灵小屋上限各 +500`
-    + `（材料 → ${bagSizeOf(1)}，圣器/核心 → ${bagSizeOf(2)}，小屋 → ${S.servantBagSize}）`;
+  log(`[GM] 面板扩容500：材料→${bagSizeOf(1)} 圣器→${bagSizeOf(2)} 核心→${bagSizeOf(4)} 信仰→${bagSizeOf(7)} 元素→${bagSizeOf(9)} 誓灵小屋→${S.servantBagSize}`);
+  return `材料/圣器/核心/信仰/元素背包与誓灵小屋上限各 +500`
+    + `（材料 → ${bagSizeOf(1)}，圣器 → ${bagSizeOf(2)}，核心 → ${bagSizeOf(4)}，信仰 → ${bagSizeOf(7)}，元素 → ${bagSizeOf(9)}，小屋 → ${S.servantBagSize}）`;
 }
 
 module.exports = {
@@ -462,6 +538,8 @@ m_item_use_tos(conn, obj) {
   }
   // 神秘的礼物 Lv1/Lv2（CfgItems.data 为空，随机产出同色礼物）
   if (openMysteryGift(conn, g, want)) return;
+  // 皮肤道具（22001xxx，CfgItems.data 为空，背包点击「使用」激活对应皮肤并消耗道具）
+  if (useSkinItem(conn, g, want, Number(obj && obj.op_type) || 0)) return;
   const rewards = V.ITEM_USE[Number(g.type_id)];
   const maxUse = V.ITEM_MAX_USE[Number(g.type_id)] || 99;
   const times = Math.min(want, Number(g.cur_num) || 0, maxUse);

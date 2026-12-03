@@ -6,12 +6,7 @@ const ED = require('../data/item_exchange_data');
 const ISD = require('../data/item_sell_data');
 const MD = require('../data/item_merge_data');
 
-// 某分页剩余格数（圣器/核心/信仰/元素每实例占 1 格；合成产物不可堆叠时要先算它）
-// 与 vit.js openRelicBox 的 freeSlots 同口径（bagSizeOf 含星图扩容）
-function freeSlotsOf(bt) {
-  const used = S.bagGoods.filter(x => Number(x.bag_type) === Number(bt)).length;
-  return Math.max(0, bagSizeOf(bt) - used);
-}
+// 某分页剩余格数：统一走 L.freeBagSlots（含星图扩容，且排除装备类分页 2/4/7/9 已装备实例）
 
 function bagTxSnapshot() {
   return { bagGoods: S.bagGoods.map(g => ({ ...g })), nextGoodsId: S.nextGoodsId, roleAsset: JSON.parse(JSON.stringify(S.roleAsset)), skinState: S.skinState ? JSON.parse(JSON.stringify(S.skinState)) : null, servants: S.servants.map(s => ({ ...s })) };
@@ -44,26 +39,31 @@ function normalizeGiftBagTypes() {
 
 function unlockSkin(itemId) {
   const HD = require('../data/handbook_data');
-  const th = HD.THEME_SKINS.find(s => s.item === Number(itemId));
-  let skinId = th ? th.skin : 0;
+  const th = HD.THEME_SKINS.find(s => Number(s.item) === Number(itemId));
+  let skinId = th ? Number(th.skin) : 0;
   if (!skinId) {
     try {
       const cfg = require('../skin_config.json');
-      for (const list of Object.values(cfg.types || {})) {
-        const it = list.find(x => Number(x.actItemID) === Number(itemId));
-        if (it) { skinId = it.skinID; break; }
+      skinId = Number((cfg.itemToSkin && cfg.itemToSkin[String(itemId)]) || 0);
+      if (!skinId) {
+        for (const list of Object.values(cfg.types || {})) {
+          const it = list.find(x => Number(x.actItemID) === Number(itemId));
+          if (it) { skinId = Number(it.skinID); break; }
+        }
       }
     } catch (e) {}
   }
+  let hadSkinBefore = false;
   if (skinId) {
-    if (!S.skinState) S.skinState = { owned: [] };
-    if (!S.skinState.owned) S.skinState.owned = [];
-    if (!S.skinState.owned.includes(skinId)) {
+    if (!S.skinState) S.skinState = { owned: [], l2dOwned: [] };
+    if (!Array.isArray(S.skinState.owned)) S.skinState.owned = [];
+    hadSkinBefore = S.skinState.owned.includes(skinId);
+    if (!hadSkinBefore) {
       S.skinState.owned.push(skinId);
       log(`[skin] 解锁皮肤 skinId=${skinId} (itemId=${itemId})`);
     }
   }
-  return skinId;
+  return { skinId, hadSkinBefore };
 }
 
 // ---- 遗物箱直接破碎规则表（CfgRelic.lua / CfgItems.lua 产出对照）----
@@ -101,7 +101,7 @@ m_goods_bag_info_tos(conn, obj) {
   // 兼容热更新前已经在线的旧存档；不必等进程重启，礼物请求本身即可修正分页。
   normalizeGiftBagTypes();
   const type = obj.type == null ? 1 : obj.type;
-  const owners = (type === 2 || type === 4 || type === 7) ? L.buildEquipOwnersIndex() : null;
+  const owners = L.EQUIP_BAG_TYPES.has(Number(type)) ? L.buildEquipOwnersIndex() : null;
   const goods = S.bagGoods.filter(g => g && g.bag_type === type && Number(g.type_id) > 0)
     .sort((a, b) => a.type_id - b.type_id)
     .map(g => goodsPGoods(g, owners));
@@ -133,8 +133,9 @@ m_extend_bag_tos(conn, obj) {
   const fromGiven = Math.min(givenGold, cost);
   S.roleAsset.gold_given = givenGold - fromGiven;
   S.roleAsset.gold = payGold - (cost - fromGiven);
-  const newSize = bagSizeOf(type) + 5;
-  S.bagSizes[type] = newSize;
+  const baseOld = Number(S.bagSizes[type]) > 0 ? Number(S.bagSizes[type]) : L.defaultBagSizeOf(type);
+  S.bagSizes[type] = baseOld + 5;
+  const newSize = bagSizeOf(type);
   saveState();
   pushAssetChange(conn);
   log(`[bag] 扩容 type=${type} size=${newSize}（水晶 -${cost}〔赠送 ${fromGiven}〕余 ${S.roleAsset.gold}+${S.roleAsset.gold_given}）`);
@@ -225,6 +226,7 @@ m_item_exchange_goods_tos(conn, obj) {
   const grantedGoods = [];
   const popupGoods = [];
   const grantDesc = [];
+  const skinTocs = [];
 
   try { for (const item of toGrant) {
     if (item.kind === 'servant') {
@@ -235,11 +237,24 @@ m_item_exchange_goods_tos(conn, obj) {
       popupGoods.push({ id: 0, type_id: item.targetId, cur_num: item.count, bag_type: bagTypeOf(item.targetId) });
       grantDesc.push(`誓灵(${item.servantType})×${item.count}`);
     } else if (item.kind === 'skin') {
-      unlockSkin(item.targetId);
-      const got = L.grantGoods(item.targetId, item.count, conn);
-      grantedGoods.push(...got);
-      popupGoods.push({ id: got[0] ? got[0].id : 0, type_id: item.targetId, cur_num: item.count, bag_type: bagTypeOf(item.targetId) });
-      grantDesc.push(`皮肤(${item.targetId})×${item.count}`);
+      // 自选皮肤箱直接激活皮肤并推 m_servant_shop_active_skin_toc，不再往背包多塞冗余 22001xxx 道具
+      //（与三百三十六随机皮肤箱同口径；未能映射的异常 itemId 回落入包防丢物）
+      const { skinId, hadSkinBefore } = unlockSkin(item.targetId);
+      if (skinId) {
+        const SV = require('./servant');
+        skinTocs.push({
+          skin_type_id: skinId,
+          gain_live: 0,
+          gain_servant: SV.skinGainServantFlag(skinId, hadSkinBefore),
+        });
+        popupGoods.push({ id: 0, type_id: item.targetId, cur_num: item.count, bag_type: bagTypeOf(item.targetId) });
+        grantDesc.push(`皮肤·${skinId}(${item.targetId})×${item.count}`);
+      } else {
+        const got = L.grantGoods(item.targetId, item.count, conn);
+        grantedGoods.push(...got);
+        popupGoods.push({ id: got[0] ? got[0].id : 0, type_id: item.targetId, cur_num: item.count, bag_type: bagTypeOf(item.targetId) });
+        grantDesc.push(`皮肤(${item.targetId})×${item.count}`);
+      }
     } else {
       const got = L.grantGoods(item.targetId, item.count, conn);
       grantedGoods.push(...got);
@@ -252,14 +267,23 @@ m_item_exchange_goods_tos(conn, obj) {
     conn.sendToc('m_common_reply_toc', { proto_id: 0 });
     return;
   }
-  pushGoodsUpdate(conn, [g], delBox ? 2 : 3);
+  let hbRedDirty = false;
+  if (skinTocs.length) {
+    const hb = require('./handbook');
+    for (const stoc of skinTocs) {
+      if (hb.onSkinObtained(stoc.skin_type_id)) hbRedDirty = true;
+    }
+  }
+  saveState();
 
+  pushGoodsUpdate(conn, [g], delBox ? 2 : 3);
   // 同步背包数据（type=3）
   if (grantedGoods.length) pushGoodsUpdate(conn, grantedGoods, 3);
   // 弹出获得物品窗口（type=1）
   if (popupGoods.length) pushGoodsUpdate(conn, popupGoods, 1);
-
-  saveState();
+  // 同步皮肤激活态 + 新皮肤面板 + 皮肤图鉴红点
+  for (const stoc of skinTocs) conn.sendToc('m_servant_shop_active_skin_toc', stoc);
+  if (hbRedDirty) require('./handbook').pushSkinRedPoints(conn);
 
   // 回复协议，关闭客户端自选面板
   conn.sendToc('m_item_exchange_goods_toc', {
@@ -313,19 +337,22 @@ m_item_compound_tos(conn, obj) {
     return;
   }
 
-  // 背包容量：产物按实例占格（圣器/能力核心）时每件 1 格，先按剩余格数截断次数。
-  // 其余产物（遗物箱/元素晶石等）在 grantGoods 里按 type_id 堆叠，不额外占格（与开箱同口径）。
+  // 背包容量：产物按实例占格（圣器/能力核心/信仰/元素与晶石）时每件 1 格，先按剩余格数截断次数。
+  // 其余产物（遗物箱等）在 grantGoods 里按 type_id 堆叠，不额外占格。
   const RD = require('../data/relic_data');
-  const perInstance = RD.isRelicType(recipe.target) || RD.isCoreType(recipe.target);
+  const EL = require('../data/element_data');
+  const FD = require('../data/faith_data');
+  const perInstance = RD.isRelicType(recipe.target) || RD.isCoreType(recipe.target)
+    || FD.isFaithType(recipe.target)
+    || EL.isElementItem(recipe.target) || EL.isCrystal(recipe.target);
   const targetBag = bagTypeOf(recipe.target);
   let actual = times;
   if (perInstance) {
-    const free = freeSlotsOf(targetBag);
+    const free = L.freeBagSlots(targetBag);
     if (free <= 0) {
-      // 按分页给对应错误码（客户端 handleError 会弹对应分页的"扩容/整理"面板）
-      const CODE = { 1: 20, 2: 58, 4: 61, 7: 71, 9: 77 };
-      const code = CODE[targetBag] || 31045;
-      log(`[bag] 合成失败：产物 ${recipe.targetName}(${recipe.target}×${times}) 所需背包(${targetBag})已满`);
+      // 按分页给对应官方错误码（客户端 handleError 会弹对应分页的"扩容/整理"面板或 Tips）
+      const code = L.bagFullErrorCode(targetBag);
+      log(`[bag] 合成失败：产物 ${recipe.targetName}(${recipe.target}×${times}) 所需背包(${targetBag})已满（code=${code}）`);
       conn.sendToc('m_common_error_toc', { code });
       return;
     }
@@ -501,14 +528,47 @@ m_goods_lock_tos(conn, obj) {
     return;
   }
   g.lock = lock;
+  delete g.isLock;
   saveState();
   conn.sendToc('m_goods_lock_toc', { id: gid, lock });
   log(`[bag] ${lock ? '锁定' : '解锁'} gid=${gid} type=${g.type_id}`);
 },
-// 背包出售道具（材料、圣器、能力核心等）：
+// 物品状态位设置（圣器「心仪」收藏：BagModule.toGoodsFavorite → m_goods_set_status_tos{id, type, op}）
+// BagConst：type=1(GOODS_LOCK_TYPE) / type=2(GOODS_FAVORITE_TYPE)；op=0(UNCHECK) / 1(CHECKED)。
+// ⚠️ 客户端 BagModule.m_goods_set_status_toc 直接 `BagMgr.getItem(slot0.id).isFavorite = ...`（id 不存在会 nil 崩）
+//    且不调用 updateBagPanel() ⇒ ① 找不到必须回 tips(44004) 禁回同名 toc；② 成功后同步推 op=3 刷新 UI 与 dbInfo.status。
+m_goods_set_status_tos(conn, obj) {
+  const gid = Number(obj && obj.id) || 0;
+  const type = Number(obj && obj.type) || 0;
+  const op = Number(obj && obj.op) ? 1 : 0;
+  const g = S.bagGoods.find(x => Number(x.id) === gid);
+  if (!g) {
+    log(`[bag] 设置状态失败：物品不存在 gid=${gid}`);
+    conn.sendToc('m_common_tips_toc', { code: 44004 }); // 找不到这个道具
+    return;
+  }
+  if (type === 1) {
+    g.lock = op;
+    delete g.isLock;
+  } else if (type === 2) {
+    g.favorite = op;
+    delete g.isFavorite;
+  } else {
+    log(`[bag] 设置状态失败：未知类型 gid=${gid} type=${type}`);
+    conn.sendToc('m_common_tips_toc', { code: 44001 }); // 参数错误
+    return;
+  }
+  const status = L.goodsStatusOf(g);
+  saveState();
+  conn.sendToc('m_goods_set_status_toc', { id: gid, status });
+  pushGoodsUpdate(conn, [g], 3);
+  log(`[bag] 设置状态 gid=${gid} type=${type}(${type === 2 ? '心仪' : '锁定'}) op=${op} → status=${status}`);
+},
+// 背包出售道具（材料、圣器、能力核心、活动、元素等）：
 // 请求：{ list: [{ id: gid, val: count }] }
 // 响应：m_goods_sell_toc { add_silver: totalSilver }
 // 刷新：pushGoodsUpdate(type=2/3) + pushAssetChange(增加银币)
+// 官方错误码（CfgErrorCode 4400x）：44001 参数错误 / 44003 不能出售 / 44004 找不到 / 44005 重复 / 44006 已锁定 / 44007 已装备
 m_goods_sell_tos(conn, obj) {
   const list = Array.isArray(obj && obj.list) ? obj.list : [];
   if (!list.length) {
@@ -519,15 +579,28 @@ m_goods_sell_tos(conn, obj) {
   let totalSilver = 0;
   const deletedGoods = [];
   const updatedGoods = [];
+  const resyncGoods = [];
+  const ownersByGid = L.buildEquipOwnersIndex();
+  const seenGids = new Set();
+  let rejectCode = 0;
 
   for (const item of list) {
     const gid = Number(item && item.id);
     const count = Math.max(1, Number(item && item.val) || 1);
-    if (!gid) continue;
+    if (!gid) {
+      if (!rejectCode) rejectCode = 44001;
+      continue;
+    }
+    if (seenGids.has(gid)) {
+      if (!rejectCode) rejectCode = 44005;
+      continue;
+    }
+    seenGids.add(gid);
 
     const gIdx = S.bagGoods.findIndex(x => Number(x.id) === gid);
     if (gIdx === -1) {
       log(`[bag] 出售物品未找到 gid=${gid}`);
+      if (!rejectCode) rejectCode = 44004;
       continue;
     }
     const g = S.bagGoods[gIdx];
@@ -535,12 +608,24 @@ m_goods_sell_tos(conn, obj) {
     // 锁定检查（安全防线）
     if (g.lock === 1 || g.isLock) {
       log(`[bag] 出售被拒：物品 gid=${gid} 已被锁定`);
+      if (!rejectCode) rejectCode = 44006;
+      resyncGoods.push(g);
+      continue;
+    }
+
+    // 装备检查（与核心破碎/信仰分解/元素还原统一口径：已装备实例须先卸下再出售，避免客户端悬空引用与 useSize 错减）
+    if (ownersByGid[gid] && ownersByGid[gid].length > 0) {
+      log(`[bag] 出售被拒：物品 gid=${gid} 已装备在誓灵 [${ownersByGid[gid].join(',')}]`);
+      if (!rejectCode) rejectCode = 44007;
+      resyncGoods.push(g);
       continue;
     }
 
     const typeId = Number(g.type_id);
     if (!ISD.canSellItem(typeId)) {
       log(`[bag] 出售被拒：物品 type_id=${typeId} 不可出售`);
+      if (!rejectCode) rejectCode = 44003;
+      resyncGoods.push(g);
       continue;
     }
 
@@ -555,8 +640,6 @@ m_goods_sell_tos(conn, obj) {
       // 全量卖出：从背包移除
       S.bagGoods.splice(gIdx, 1);
       deletedGoods.push(g);
-      // 若该物品曾被誓灵装备（圣器/能力核心），解绑对应槽位
-      stripGoodsFromServants(gid);
     } else {
       // 堆叠道具部分卖出：更新数量
       g.cur_num = curNum - actualSellCount;
@@ -565,23 +648,26 @@ m_goods_sell_tos(conn, obj) {
     log(`[bag] 出售物品 gid=${gid} type_id=${typeId} ×${actualSellCount} (单价=${unitPrice}银币)`);
   }
 
-  if (totalSilver > 0) {
-    S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + totalSilver;
+  const soldAny = deletedGoods.length > 0 || updatedGoods.length > 0;
+  if (soldAny) {
+    if (totalSilver > 0) {
+      S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + totalSilver;
+    }
+    saveState();
   }
 
-  saveState();
-
-  // 1. 先回复出售成功 toc（客户端 BagModule.m_goods_sell_toc 会执行 BagMgr.clearSell() 清理已选单）
+  // 1. 先回复出售 toc（客户端 BagModule.m_goods_sell_toc 仅执行 BagMgr.clearSell() 清理选单，无假成功提示）
   conn.sendToc('m_goods_sell_toc', {
     add_silver: totalSilver,
   });
 
-  // 2. 推送背包物品删除/更新（客户端 updateBagPanel 刷新列表）
+  // 2. 推送背包物品删除/更新/拒售项权威重同步（触发 updateBagPanel() 刷新列表并清掉卡住的数量角标）
   if (deletedGoods.length > 0) {
     pushGoodsUpdate(conn, deletedGoods, 2);
   }
-  if (updatedGoods.length > 0) {
-    pushGoodsUpdate(conn, updatedGoods, 3);
+  const toPushUpdate = updatedGoods.concat(resyncGoods);
+  if (toPushUpdate.length > 0) {
+    pushGoodsUpdate(conn, toPushUpdate, 3);
   }
 
   // 3. 推送银币资产变更（客户端顶栏刷新）
@@ -589,7 +675,13 @@ m_goods_sell_tos(conn, obj) {
     pushAssetChange(conn);
   }
 
-  log(`[bag] 出售完成：获得银币 ${totalSilver}，删除 ${deletedGoods.length} 件，更新 ${updatedGoods.length} 件`);
+  // 4. 存在拒售项时弹出官方提示码（避免静默返回 0 造成“点了没反应”体验）
+  if (rejectCode) {
+    conn.sendToc('m_common_tips_toc', { code: rejectCode });
+  }
+
+  log(`[bag] 出售完成：获得银币 ${totalSilver}，删除 ${deletedGoods.length} 件，更新 ${updatedGoods.length} 件`
+    + (rejectCode ? `（存在拒售 code=${rejectCode}）` : ''));
 },
   },
 };

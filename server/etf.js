@@ -127,7 +127,9 @@ function decodeValue(r, ftype, fsub, protos, byId) {
           arr.push(decodeValue(r, fsub, null, protos, byId));
         } else if (fsub === 'long') {
           const m2 = r.u8();
-          arr.push(decodeLong(r, m2 === LARGE_BIG));
+          if (m2 === SMALL_INT) arr.push(r.u8());
+          else if (m2 === INT) arr.push(r.i32());
+          else arr.push(decodeLong(r, m2 === LARGE_BIG));
         } else if (fsub === 'binary') {
           // array binary 的"按类型分发"字段（如 m_unmapped_copy_info_toc.spec_data → p_unmap_barrier）：
           // 元素是嵌套 tuple+alias（encodeNested 产物），按头 alias 反查 proto 名解码（同客户端 decodeOther）

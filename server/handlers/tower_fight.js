@@ -13,8 +13,101 @@ const FC = T.FC;
 const CH = require('../data/chaos_data');
 const { equipBonusOf, relicBonusOf, applyEnchant } = require('../data/relic_data'); // 核心装备与圣器附加（与主线同口径）
 const FD = require('../data/faith_data');               // 信仰附加（本体套装 teamId=0）
+const ELD = require('../data/element_data');            // 元素精灵（与主线同口径）
 const { usingSkillsOf } = require('./servant');
 const SC = require('./skill_choice');                   // 作战策略（我方自动选技介入，FC.allyChoose）
+
+// ---- 元素精灵（Element Awakening，与 map_fight.js 同口径）----
+function elementStateOf(el) {
+  if (!el) return 0;
+  if (el.rounds > 0) return el.rounds * 10 + 2;
+  return el.used ? 0 : 1;
+}
+function elementWireOf(el) {
+  if (!el) return [];
+  return {
+    __nestedProto: 'p_fight_element',
+    element_lv: el.lv,
+    servant_type: el.servantType,
+    servant_effect_id: el.effectIds,
+    state: elementStateOf(el),
+    face: el.face,
+  };
+}
+function elementWakeTimesOf(f) {
+  if (f && f.elementUsed) return 0;
+  return ((f && f.allies) || []).some(a => a && a.hp > 0 && a.element) ? 1 : 0;
+}
+function elementStateEffect(unit, el) {
+  return {
+    trigger_count: 0,
+    atk_servant_id: unit.id,
+    src_servant_id: unit.id,
+    tar_servant_ids: [unit.id],
+    src_type: 5,
+    src_id: 0,
+    id: 60120,
+    effect_phase: 1,
+    change_type: 200005,
+    change_value: [elementStateOf(el)],
+    remove_round: 0,
+  };
+}
+function tickElementStates(f, effects) {
+  const allies = (f && f.allies) || [];
+  for (const a of allies) {
+    const el = a && a.element;
+    if (!el || !(el.rounds > 0)) continue;
+    el.rounds -= 1;
+    effects.push(elementStateEffect(a, el));
+    log(`[tower][element] 唤醒推进 sid=${a.id} → ${el.rounds > 0 ? `剩${el.rounds}回合` : '结束'}（state=${elementStateOf(el)}）`);
+  }
+}
+function activateElement(f, units, wireId, effects) {
+  if (!f || f.elementUsed) {
+    log(`[tower][element] 唤醒被拒：本场已用过（element_id=${wireId}）`);
+    return null;
+  }
+  const u = (units || []).find(x => x && x.side === 0
+    && (bidOfUnit(x) === Number(wireId) || Number(x.id) === Number(wireId)));
+  if (!u) { log(`[tower][element] 唤醒被拒：找不到单位 element_id=${wireId}`); return null; }
+  if (!u.element) { log(`[tower][element] 唤醒被拒：sid=${u.id} 未装备元素精灵`); return null; }
+  if (u.element.used) { log(`[tower][element] 唤醒被拒：sid=${u.id} 已唤醒过`); return null; }
+  u.element.used = true;
+  u.element.rounds = 3;
+  f.elementUsed = true;
+  effects.push(elementStateEffect(u, u.element));
+  log(`[tower][element] 元素唤醒启动 sid=${u.id} Lv${u.element.lv}`
+    + `（${u.element.servantType ? `专属 ${u.element.servantType}` : '泛用'}，3 回合）`);
+  return u;
+}
+function applyElementSupport(actor, cfg, units, effects) {
+  const el = actor && actor.element;
+  if (!el || !(el.rounds > 0)) return 0;
+  const isSupport = Number(cfg.type) === 3 || FC.isFriendEff(cfg.effType) || Number(cfg.power) === 0;
+  if (!isSupport) return 0;
+  if (Number(cfg.nature) !== Number(actor.nature)) return 0;
+  if (el.servantType && Number(el.servantType) !== Number(actor.type)) return 0;
+  const st = ELD.strengthenOf(el.lv);
+  const healPct = Number(st[2]) / 100;
+  const nextPct = Number(st[3]) / 100;
+  let healed = 0;
+  for (const a of units || []) {
+    if (!a || a.side !== actor.side || a.hp <= 0) continue;
+    const heal = Math.max(1, Math.round(a.maxHp * healPct * FC.healReceivedMul(a)));
+    const after = Math.min(a.maxHp, a.hp + heal);
+    if (after > a.hp) {
+      effects.push({
+        target: a.id, hurt: -(after - a.hp), final_hp: after,
+        shield_hurt: 0, final_shield: Math.max(0, a.shield || 0), extra: 0,
+      });
+      a.hp = after;
+      healed++;
+    }
+    a.elementNextAtkBonus = Math.max(Number(a.elementNextAtkBonus) || 0, nextPct);
+  }
+  return healed;
+}
 
 const MAGIC_ARROWS = new Set(Object.values(FC.MAGIC_ARROW || {}));
 const FIGHT_MAX_ROUND = 30;
@@ -77,6 +170,7 @@ function mkUnit(o) {
   const unit = {
     id: o.id, type: o.type, nature: FC.natureOf(o.type), level: o.level, star: o.star || 4,
     skin: o.skin || o.type * 100 + 1, side: o.side, pos: o.pos.slice(),
+    servantName: (o.side === 0 && o.servant && typeof o.servant.name === 'string') ? o.servant.name : '',
     hp: attrs.hp, maxHp: attrs.hp, shield: 0, attrs,
     // 信仰增伤/减伤（我方；敌方为 0）。与主线 mkAllyUnit 同口径，供结算折算
     dmgMul: o.dmgMul || 0, selfMit: o.selfMit || 0,
@@ -120,7 +214,9 @@ function unitToc(u) {
   const statLevels = u.statLevels || {};
   const buffs = u.buffs || {};
   return {
-      id: u.bid != null ? u.bid : u.id, type: u.type, name: '', skin_id: u.skin, nature: u.nature,
+      id: u.bid != null ? u.bid : u.id, type: u.type,
+      name: (u.side === 0 && L.showSelfNickname()) ? (u.servantName || '') : '',
+      skin_id: u.skin, nature: u.nature,
       feature: u.talent ? [u.talent] : [], item: u.relicId ? [u.relicId] : [], level: u.level,
       skill: skills, using_skill: u.skills.map(s => s.id),
       attr: {
@@ -139,7 +235,7 @@ function unitToc(u) {
     },
     brief_pos: briefPosOf(u.pos[0], u.pos[1]),
     buffs: Object.keys(buffs).map(bid => ({ id: Number(bid), val: buffs[bid].level || 1 })),
-    morph_id: 0, power: 0, element: [], role_id: 0,
+    morph_id: 0, power: 0, element: u.element ? elementWireOf(u.element) : [], role_id: 0,
   };
 }
 
@@ -190,6 +286,21 @@ function buildFight(fightId, floor) {
       const defOk = !rb.rOnly || rarityColor <= 2;
       if (defOk && rb.defPct) u.attrs.phy_def = Math.round(u.attrs.phy_def * (1 + rb.defPct));
       if (defOk && rb.mdefPct) u.attrs.mag_def = Math.round(u.attrs.mag_def * (1 + rb.mdefPct));
+      // 元素精灵（与 map_fight.js 同口径：仅我方携带有效 71 前缀实例时下发 p_fight_element）
+      const elGoods = Number(b.element_gid) > 0
+        ? S.bagGoods.find(g => Number(g.id) === Number(b.element_gid)) : null;
+      if (elGoods && ELD.isElementItem(elGoods.type_id)) {
+        const times = Math.max(0, Number(elGoods.translate_times) || 0);
+        u.element = {
+          gid: Number(elGoods.id),
+          lv: ELD.normLevel(elGoods.level),
+          servantType: Number(elGoods.translate_type) || 0,
+          effectIds: times >= 2 ? [1, 2] : (times >= 1 ? [1] : []),
+          face: Array.isArray(elGoods.face) ? elGoods.face.map(kv => ({ id: Number(kv.id), val: Number(kv.val) })) : [],
+          rounds: 0,
+          used: false,
+        };
+      }
       if (saved) {
         u.hp = Math.max(0, Math.min(saved.hp, u.maxHp));
         for (const sk of u.skills) {
@@ -294,6 +405,7 @@ function wireRound(f, fightList, enterList, roundEffects) {
     atk_servant_id: toWire(e.atk_servant_id),
     src_servant_id: toWire(e.src_servant_id),
     tar_servant_ids: (e.tar_servant_ids || []).map(toWire),
+    change_value: Number(e.change_type) === 300041 ? (e.change_value || []).map(toWire) : e.change_value,
   }));
   // 增援进场包 id 同步（内部 id → bid）
   const wEnters = (enterList || []).map(u => Object.assign({}, u, { id: toWire(u.id) }));
@@ -333,7 +445,7 @@ function pushRound(conn, f, fightList, enterList, roundEffects) {
     spec_type: '',
     spec_value: [],
     update_attr_list: [],
-    element_wake_times: 0,
+    element_wake_times: elementWakeTimesOf(f),
     select_time: Math.floor(Date.now() / 1000) + 30,
   });
 }
@@ -354,8 +466,8 @@ function reinforce(f) {
   return enters;
 }
 
-// 单回合结算（支持异常状态判定、增益/减益 Buff 与能力等级倍率）
-function resolveRound(f, selMap) {
+// 单回合结算（支持异常状态判定、增益/减益 Buff、能力等级倍率与元素唤醒）
+function resolveRound(f, selMap, elementId) {
   const units = f.allies.concat(f.enemies);
   // 回合开始单位快照：结算会把阵亡者移出主力数组（reinforce 补位），本回合 effect 仍引用
   // 被移出的对象——wireRound 用它补齐 bid 映射（同 dream:515/676）。
@@ -365,6 +477,11 @@ function resolveRound(f, selMap) {
   const fightList = [];
   const roundEffects = [];
   let actIndex = 0;
+  let elementRefired = false;
+  tickElementStates(f, roundEffects);
+  if (Number(elementId) > 0) {
+    activateElement(f, units, Number(elementId), roundEffects);
+  }
   const startTalents = FC.settleRoundStartTalents(units, f.round || 1, actIndex, f);
   if (startTalents.length) roundEffects.push(...startTalents);
   const aliveFoes = side => units.filter(u => u.hp > 0 && u.side !== side);
@@ -463,21 +580,53 @@ function resolveRound(f, selMap) {
       // 三百·续：wakeEffects 是旁路出口，须过 flatten（多值单目标拆条 + 空值清 tar）
       roundEffects.push(...FC.flattenEffects(effects.wakeEffects));
     }
+
+    // 技能衍生属性等级与 Buff 效果结算
+    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f);
+    FC.applyExclusiveCastEffects(actor, cfg, targets, effects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (f.weather && f.weather.start_weather) || 0, bst: f });
+    // 10333 国土一掷（1344026 伊邪那岐）：未命中 → 对随机一名其余敌方再造成一次伤害
+    const msRule = FC.getSkillRule(cfg.id);
+    if ((cfg.id === 10333 && FC.elementExclusiveOf(actor, cfg.id) || (msRule && msRule.missSplash))
+        && effects.length > 0 && effects.every(e => !(Number(e.hurt) > 0))) {
+      const others = aliveFoes(actor.side).filter(e => !targets.some(t => t.id === e.id));
+      if (others.length) {
+        const t2 = others[Math.floor(Math.random() * others.length)];
+        const e2 = FC.settleSkill(actor, cfg, [t2], units, null, actIndex, f);
+        if (e2.wakeEffects && e2.wakeEffects.length) roundEffects.push(...FC.flattenEffects(e2.wakeEffects));
+        const s2 = FC.applySkillEffects(actor, cfg, [t2], units, actIndex, f);
+        if (s2.length) roundEffects.push(...s2);
+        FC.applyExclusiveCastEffects(actor, cfg, [t2], e2, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (f.weather && f.weather.start_weather) || 0, bst: f });
+        const ppNow = ((actor.skills || []).find(s => s.id === cfg.id) || {}).pp || 0;
+        fightList.push({
+          atk_id: actor.id, skill_id: cfg.id, index: actIndex, power_point: ppNow,
+          effect_list: e2.map(e => ({
+            type: 0, target: e.target, hurt: e.hurt, final_hp: e.final_hp,
+            shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
+            element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
+          })),
+          result: 0,
+        });
+        actIndex++;
+      }
+    }
+    actor.skillTargetLocked = false;
+    // 天气消费必须在施放侧之后（专属层可能召唤天气）
     if (effects.weatherChange) {
       f.weather = effects.weatherChange;
       log(`[tower] 天气变更: ${f.weather.start_weather}, 持续至第 ${f.weather.weather_end_round} 回合`);
     }
-
-    // 技能衍生属性等级与 Buff 效果结算
-    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f);
     if (skillEffs.length) roundEffects.push(...skillEffs);
+
+    // 元素唤醒·辅助技（本属性辅助技能 → 全队回血 + 下次攻击加成）
+    applyElementSupport(actor, cfg, units, effects);
 
     // 被动天赋触发
     const talentEffs = FC.checkTalentsAfterSkill(actor, cfg, targets, effects, units, actIndex, f);
     if (talentEffs.length) roundEffects.push(...talentEffs);
 
-    // 成就统计（对敌伤害/最大单Hit/击杀属性）+ 本回合我方输出总额（词条 19 吸血用）
+    // 成就统计（对敌伤害/最大单Hit/击杀属性，含同次技能 200000 追伤补刀）+ 本回合我方输出总额（词条 19 吸血用）
     let dealt = 0;
+    const killedInAction = new Set();
     for (const e of effects) {
       const victim = units.find(u => u.id === e.target);
       if (!victim || victim.side === actor.side) continue;
@@ -485,11 +634,34 @@ function resolveRound(f, selMap) {
       dealt += dmg;
       if (dmg > 0) f.dmgDealt = (f.dmgDealt || 0) + dmg;
       if (dmg > (f.maxHit || 0)) f.maxHit = dmg;
-      if (Number(e.final_hp) <= 0 && dmg > 0) {
+      if (Number(e.final_hp) <= 0 && dmg > 0 && !killedInAction.has(victim.id)) {
+        killedInAction.add(victim.id);
         const n = cfg.nature || 0;
         f.killNature = f.killNature || {};
         f.killNature[n] = (f.killNature[n] || 0) + 1;
         f.killsTotal = (f.killsTotal || 0) + 1;
+      }
+    }
+    for (const fx of (effects.wakeEffects || [])) {
+      if (!fx || fx.change_type !== 200000) continue;
+      const tids = fx.tar_servant_ids || [];
+      const vals = fx.change_value || [];
+      for (let wi = 0; wi < tids.length; wi++) {
+        const v = Number(vals[wi] != null ? vals[wi] : vals[0]) || 0;
+        if (v >= 0) continue;
+        const victim = units.find(u => u.id === tids[wi]);
+        if (!victim || victim.side === actor.side) continue;
+        const dmg = -v;
+        dealt += dmg;
+        f.dmgDealt = (f.dmgDealt || 0) + dmg;
+        if (dmg > (f.maxHit || 0)) f.maxHit = dmg;
+        if (victim.hp <= 0 && !killedInAction.has(victim.id)) {
+          killedInAction.add(victim.id);
+          const n = cfg.nature || 0;
+          f.killNature = f.killNature || {};
+          f.killNature[n] = (f.killNature[n] || 0) + 1;
+          f.killsTotal = (f.killsTotal || 0) + 1;
+        }
       }
     }
     const sk = actor.skills.find(s => s.id === choice.skillId);
@@ -505,6 +677,66 @@ function resolveRound(f, selMap) {
       result: 0,
     });
     actIndex++;
+
+    // 元素唤醒专属连发（暴风雪/兔子退散/升天海流等，每回合至多一次且不扣 PP）
+    const exBeh = FC.elementExclusiveBehavior(actor, cfg.id)
+      || ((FC.getSkillRule(cfg.id) || {}).refireOnKill ? { refire: 'onKill' } : null);
+    if (exBeh && exBeh.refire && actor.side === 0 && actor.hp > 0
+        && !elementRefired && aliveFoes(actor.side).length > 0) {
+      const hitAny = effects.some(e => {
+        const v = units.find(u => u.id === e.target);
+        return v && v.side !== actor.side && (Number(e.hurt) || 0) > 0;
+      });
+      const killedAny = effects.some(e => {
+        const v = units.find(u => u.id === e.target);
+        return v && v.side !== actor.side && (Number(e.hurt) || 0) > 0 && Number(e.final_hp) <= 0;
+      });
+      if ((exBeh.refire === 'onKill' && killedAny) || (exBeh.refire === 'onMiss' && !hitAny)) {
+        elementRefired = true;
+        if (exBeh.refireMul) actor.exclusiveRefireMul = exBeh.refireMul;
+        const rTargets = FC.targetsOfEff(cfg.effType, actor.side, units, aliveFoes(actor.side)[0], actor, cfg.id)
+          .filter(t => t.side !== actor.side && t.hp > 0);
+        if (rTargets.length) {
+          const rEffects = FC.settleSkill(actor, cfg, rTargets, units, null, actIndex, f);
+          if (rEffects.wakeEffects && rEffects.wakeEffects.length) roundEffects.push(...FC.flattenEffects(rEffects.wakeEffects));
+          const rSkillEffs = FC.applySkillEffects(actor, cfg, rTargets, units, actIndex, f);
+          FC.applyExclusiveCastEffects(actor, cfg, rTargets, rEffects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (f.weather && f.weather.start_weather) || 0, bst: f });
+          if (rEffects.weatherChange) {
+            f.weather = rEffects.weatherChange;
+            log(`[tower] 天气变更: ${f.weather.start_weather}, 持续至第 ${f.weather.weather_end_round} 回合`);
+          }
+          if (rSkillEffs.length) roundEffects.push(...rSkillEffs);
+          const rTalents = FC.checkTalentsAfterSkill(actor, cfg, rTargets, rEffects, units, actIndex, f);
+          if (rTalents.length) roundEffects.push(...rTalents);
+          for (const e of rEffects) {
+            const victim = units.find(u => u.id === e.target);
+            if (!victim || victim.side === actor.side) continue;
+            const dmg = Math.max(0, Number(e.hurt) || 0);
+            dealt += dmg;
+            if (dmg > 0) f.dmgDealt = (f.dmgDealt || 0) + dmg;
+            if (dmg > (f.maxHit || 0)) f.maxHit = dmg;
+            if (Number(e.final_hp) <= 0 && dmg > 0) {
+              const n = cfg.nature || 0;
+              f.killNature = f.killNature || {};
+              f.killNature[n] = (f.killNature[n] || 0) + 1;
+              f.killsTotal = (f.killsTotal || 0) + 1;
+            }
+          }
+          fightList.push({
+            atk_id: actor.id, skill_id: choice.skillId, index: actIndex,
+            power_point: sk ? sk.pp : 0,
+            effect_list: rEffects.map(e => ({
+              type: 0, target: e.target, hurt: e.hurt, final_hp: e.final_hp,
+              shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
+              element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
+            })),
+            result: 0,
+          });
+          actIndex++;
+        }
+        actor.exclusiveRefireMul = 0;
+      }
+    }
 
     // ── 词条 19「造成伤害时恢复伤害值 X%」（吸血，仅我方）──
     const ls = (f.mods && f.mods.lifestealPct) || 0;

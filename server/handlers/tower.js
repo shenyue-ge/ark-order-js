@@ -360,10 +360,11 @@ function handleFightSelect(conn2, obj) {
     const u = allUnits.find(u => u && ((u.bid != null ? u.bid : u.id) === Number(x.id) || u.id === Number(x.id)));
     if (u) selMap[u.id] = { skillId: Number(x.val), targetPos: Number(x.type) || 0 };
   });
-  const fightList = TF().resolveRound(f, selMap);
+  const elementId = Number(obj && obj.element_id) || 0;
+  const fightList = TF().resolveRound(f, selMap, elementId);
   const enters = TF().reinforce(f);
   pushRoundLog(f, fightList);
-  TF().pushRound(conn2, f, fightList, enters);
+  TF().pushRound(conn2, f, fightList, enters, fightList.roundEffects);
   TF().checkEnd(conn2, f);
 }
 const TF = () => require('./tower_fight');
@@ -546,7 +547,7 @@ function servantDetailOf(id) {
     id: Number(b.id),
     owner_id: 0,                       // 自己：客户端 fillData_p_detail 不用它判归属
     type: Number(b.type),
-    name: String(b.name || ''),
+    name: L.servantDisplayName(b),
     feature: Number(CH.talentOf(b)) || 0,  // 单个 int（不是数组）
     skin_id: Number(b.skin_id) || Number(b.type) * 100 + 1,
     star: Number(b.star) || 2,

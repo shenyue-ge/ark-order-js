@@ -93,6 +93,8 @@ function settleRoundDiff(stats, units, hpBegin, roundLog) {
 // 服务端 etf 对 int undefined 才回 0，这里自己兜死非负整数）。
 // score = 伤害 + 治疗（调研 §5 D1 拍板口径），只影响"评分%"显示与 MVP 排序。
 function buildRows(stats, allies, servants) {
+  let showNick = true;
+  try { showNick = require('../lib').showSelfNickname(); } catch (e) { /* 独立单测兼容 */ }
   const rows = [];
   for (const a of allies || []) {
     if (!a || !(a.id > 0)) continue;
@@ -104,7 +106,7 @@ function buildRows(stats, allies, servants) {
     rows.push({
       id: a.id,
       skin_id: (b && Number(b.skin_id)) || ((b ? b.type : a.type) * 100 + 1),
-      name: (b && b.name) || '',
+      name: (showNick && b && b.name) || '',
       atk,
       hp_recover: rec,
       hp_reduce: red,

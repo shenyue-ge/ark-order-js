@@ -285,7 +285,9 @@ function unitToc(u) {
   const statLevels = u.statLevels || {};
   const buffs = u.buffs || {};
   return {
-    id: u.bid != null ? u.bid : u.id, type: u.type, name: '', skin_id: u.skin || (u.type * 100 + 1), nature: u.nature,
+    id: u.bid != null ? u.bid : u.id, type: u.type,
+    name: u.side === 0 ? L.servantDisplayName(u.servant) : '',
+    skin_id: u.skin || (u.type * 100 + 1), nature: u.nature,
     feature: u.talent ? [u.talent] : [], item: u.relicId ? [u.relicId] : [], level: u.level,
     skill: skills, using_skill: u.skills.map(s => s.id),
     attr: {
@@ -414,6 +416,7 @@ function pushRound(conn, f, fightList, enterList, roundEffects) {
     atk_servant_id: toWire(e.atk_servant_id),
     src_servant_id: toWire(e.src_servant_id),
     tar_servant_ids: (e.tar_servant_ids || []).map(toWire),
+    change_value: Number(e.change_type) === 300041 ? (e.change_value || []).map(toWire) : e.change_value,
   }));
   conn.sendToc('m_fight_servant_fight_toc', {
     fight_id: f.fightId,

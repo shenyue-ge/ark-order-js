@@ -367,7 +367,9 @@ function fightServantOf(id, type, nature, briefPos, opt) {
   // type*100+1（尾数 1）即怪物默认形态，与官方一致。
   const skin = o.skin || type * 100 + 1;
   return {
-    id: o.bid != null ? o.bid : id, type, name: '', skin_id: skin, nature,
+    id: o.bid != null ? o.bid : id, type,
+    name: o.ally && typeof o.name === 'string' ? o.name : '',
+    skin_id: skin, nature,
     feature: o.talent ? [o.talent] : [], item: o.relicId ? [o.relicId] : [], level: lv,
     skill: skills,
     // 战斗内 using_skill 客户端只用于预加载技能动画（FightModule addAssetUrl 遍历它取 fightAct）——
@@ -734,6 +736,7 @@ function substituteBench(st) {
       usingIds: usingSkillsOf(b), learnedIds: b.learned_skills, level: sub.level,
       energyPoints: b.energy_points || null, overstep: b.overstep || 0,
       coreBonus: allyEquipBonusOf(b, st.teamId || 1), lineupEff: eff, ally: true,
+      name: L.servantDisplayName(b),
       star: EV.normStar(b.star),
       skin: Number(b.skin_id) || 0,
       attrsOverride: sub.attrs,
@@ -758,7 +761,7 @@ function buildStandList() {
     const b = S.servants.find(x => x.id === Number(sid));
     if (!b) return null;
     return {
-      id: Number(sid), type: b.type, name: b.name || '',
+      id: Number(sid), type: b.type, name: L.servantDisplayName(b),
       skin_id: Number(b.skin_id) || (Number(b.type) * 100 + 1),
       brief_pos: briefPosOf(4 + i),
     };
@@ -802,6 +805,7 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
             usingIds: usingSkillsOf(b), learnedIds: b.learned_skills, level: unit.level,
             energyPoints: b.energy_points || null, overstep: b.overstep || 0,
             coreBonus: allyEquipBonusOf(b, lastId), lineupEff: eff, ally: true,
+            name: L.servantDisplayName(b),
             star: EV.normStar(b.star), // 种族值档位随星级（与 mkAllyUnit / 客户端面板同源）
             skin: Number(b.skin_id) || 0, // 真实当前皮肤（进化皮随 star；战斗立绘/小人形态唯一来源）
             attrsOverride: unit.attrs,
@@ -915,6 +919,7 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
       atk_servant_id: toWire(e.atk_servant_id),
       src_servant_id: toWire(e.src_servant_id),
       tar_servant_ids: (e.tar_servant_ids || []).map(toWire),
+      change_value: Number(e.change_type) === 300041 ? (e.change_value || []).map(toWire) : e.change_value,
     }));
   // 替补登场（二百八十二·续 G）：上一回合/上一波排队的 enter 载荷随本包下发（死亡发生在
   // 已推的回合包里，同包 born 会 replaceUnit 掉还没播死动画的活人）；
@@ -2392,7 +2397,7 @@ m_fight_skill_select_tos(conn, obj) {
     // 技能衍生属性等级变化与 Buff 应用
     const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, st);
     FC.applyExclusiveCastEffects(actor, cfg, targets, effects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (st.weather && st.weather.start_weather) || 0, bst: st }); // P3-A/B 施放侧改写（二百二十六/二十七）
-    // 10333 国土一掷（1234026）：未命中 → 对随机一名其余敌方再造成一次伤害
+    // 10333 国土一掷（1344026 伊邪那岐）：未命中 → 对随机一名其余敌方再造成一次伤害
     const msRule = FC.getSkillRule(cfg.id);
     if ((cfg.id === 10333 && FC.elementExclusiveOf(actor, cfg.id) || (msRule && msRule.missSplash))
         && effects.length > 0 && effects.every(e => !(Number(e.hurt) > 0))) {
@@ -2400,7 +2405,7 @@ m_fight_skill_select_tos(conn, obj) {
       if (others.length) {
         const t2 = others[Math.floor(Math.random() * others.length)];
         const e2 = FC.settleSkill(actor, cfg, [t2], units, null, actIndex, st);
-        if (e2.wakeEffects && e2.wakeEffects.length) roundEffects.push(...e2.wakeEffects);
+        if (e2.wakeEffects && e2.wakeEffects.length) roundEffects.push(...FC.flattenEffects(e2.wakeEffects));
         const s2 = FC.applySkillEffects(actor, cfg, [t2], units, actIndex, st);
         if (s2.length) roundEffects.push(...s2);
         FC.applyExclusiveCastEffects(actor, cfg, [t2], e2, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (st.weather && st.weather.start_weather) || 0, bst: st });
@@ -2435,17 +2440,39 @@ m_fight_skill_select_tos(conn, obj) {
     const talentEffs = FC.checkTalentsAfterSkill(actor, cfg, targets, effects, units, actIndex, st);
     if (talentEffs.length) roundEffects.push(...talentEffs);
 
-    // 成就/唤灵殿堂统计：对敌伤害累计、最大单 Hit、击杀属性归因（final_hp<=0 即本次命中击杀）
+    // 成就/唤灵殿堂统计：对敌伤害累计、最大单 Hit、击杀属性归因（覆盖主伤 results 与同次技能 200000 追伤补刀）
+    const killedInAction = new Set();
     for (const e of effects) {
       const victim = units.find(u => u.id === e.target);
       if (!victim || victim.side === actor.side) continue;
       const dmg = Math.max(0, Number(e.hurt) || 0);
       if (dmg > 0) st.dmgDealt = (st.dmgDealt || 0) + dmg;
       if (dmg > (st.maxHit || 0)) st.maxHit = dmg;
-      if (Number(e.final_hp) <= 0 && dmg > 0) {
+      if (Number(e.final_hp) <= 0 && dmg > 0 && !killedInAction.has(victim.id)) {
+        killedInAction.add(victim.id);
         const n = cfg.nature || 0;
         st.killNature = st.killNature || {};
         st.killNature[n] = (st.killNature[n] || 0) + 1;
+      }
+    }
+    for (const fx of (effects.wakeEffects || [])) {
+      if (!fx || fx.change_type !== 200000) continue;
+      const tids = fx.tar_servant_ids || [];
+      const vals = fx.change_value || [];
+      for (let wi = 0; wi < tids.length; wi++) {
+        const v = Number(vals[wi] != null ? vals[wi] : vals[0]) || 0;
+        if (v >= 0) continue;
+        const victim = units.find(u => u.id === tids[wi]);
+        if (!victim || victim.side === actor.side) continue;
+        const dmg = -v;
+        st.dmgDealt = (st.dmgDealt || 0) + dmg;
+        if (dmg > (st.maxHit || 0)) st.maxHit = dmg;
+        if (victim.hp <= 0 && !killedInAction.has(victim.id)) {
+          killedInAction.add(victim.id);
+          const n = cfg.nature || 0;
+          st.killNature = st.killNature || {};
+          st.killNature[n] = (st.killNature[n] || 0) + 1;
+        }
       }
     }
     // MVP 统计：按人归因（伤害/承伤/治疗；effects 此时已含 applyElementSupport 追加的治疗条目）
@@ -2521,7 +2548,7 @@ m_fight_skill_select_tos(conn, obj) {
           .filter(t => t.side !== actor.side && t.hp > 0);
         if (rTargets.length) {
           const rEffects = FC.settleSkill(actor, cfg, rTargets, units, null, actIndex, st);
-          if (rEffects.wakeEffects && rEffects.wakeEffects.length) roundEffects.push(...rEffects.wakeEffects);
+          if (rEffects.wakeEffects && rEffects.wakeEffects.length) roundEffects.push(...FC.flattenEffects(rEffects.wakeEffects));
           const rSkillEffs = FC.applySkillEffects(actor, cfg, rTargets, units, actIndex, st);
           FC.applyExclusiveCastEffects(actor, cfg, rTargets, rEffects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (st.weather && st.weather.start_weather) || 0, bst: st }); // 连发同样吃施放侧改写
           if (rEffects.weatherChange) {

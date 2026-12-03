@@ -2137,8 +2137,9 @@ const SKILL_EFFECT_RULES = {
     // 成功造成伤害后，随机对 4 名敌方造成本次伤害 20%
     "splashRandom": { "count": 4, "pct": 0.20 } },
   "10368": { "id": 10368, "name": "二次冻结", "effType": 1007, "type": 2,
-    // 成功造成伤害后额外造成本次伤害 45%
-    "splashRandom": { "count": 1, "pct": 0.45 } },
+    // 「成功造成伤害后额外造成本次伤害45%的伤害，使用技能时消耗的每一层财布会使额外伤害提升10%」
+    // 旧配成 splashRandom(只溅射其余敌人) 导致单体 0 追伤且不吃财布层数；改为对主目标追伤 + 官方 FightFeature[13246] act=20011
+    "secondaryFreeze": { "basePct": 0.45, "perWalletPct": 0.10, "featureId": 13246 } },
   "10370": { "id": 10370, "name": "循环擦盘子", "effType": 1007, "type": 2,
     // 伤害提升 X%（X=敌方平均失去血量百分比）
     "dmgMulByEnemyMissingHp": true },
@@ -2598,11 +2599,11 @@ const SKILL_EFFECT_RULES = {
     "stealAndDistributeStats": true },
   // —— 2026-11-22 七之弹同族自损/扣友方HP技能补齐 ——
   "10217": { "id": 10217, "name": "星之陨", "effType": 1058, "type": 2,
-    // 「使用后使用者扣除18%最大生命值，夜幕下不受该效果影响」（最低保留 1 HP；WEATHER_IDS.NIGHT=6）
-    "selfHpCostPct": 18, "selfHpCostWeatherImmune": 6 },
+    // 「使用后使用者扣除18%最大生命值，夜幕下不受该效果影响」（最低保留 1 HP；WEATHER_IDS.NIGHT=6；官方 FightFeature[120101] act=20651）
+    "selfHpCostPct": 18, "selfHpCostWeatherImmune": 6, "selfHpCostFeatureId": 120101 },
   "10295": { "id": 10295, "name": "迅捷复仇", "effType": 1007, "type": 2,
-    // 「随机扣除非自身的某一友方单位当前35%的生命」
-    "allyHpCostCurrentPct": 35 },
+    // 「随机扣除非自身的某一友方单位当前35%的生命」（官方 FightFeature[124951] act=20653）
+    "allyHpCostCurrentPct": 35, "allyHpCostFeatureId": 124951 },
   "10430": { "id": 10430, "name": "淬火", "effType": 1007, "type": 1,
     // 「对自己造成最大生命的20%伤害，使本次技能伤害提高20%；该技能扣血效果导致生命为0时，同样触发天赋的后半段效果」
     "quenchFire": { "selfMaxHpPct": 20, "dmgMul": 1.2 } },
@@ -2618,7 +2619,26 @@ const SKILL_EFFECT_RULES = {
     "dmgMulPerEnemyNegSpd": 0.10 },
   "10254": { "id": 10254, "name": "最后之剑", "effType": 1007, "type": 1,
     // 「额外提升（目标已损失生命/目标最大生命）*100%的伤害」
-    "dmgMulByTargetMissingHp": 1.0 }
+    "dmgMulByTargetMissingHp": 1.0 },
+  // —— 2026-12-03 炽焰斩同族追伤/固定伤害/连击技能补齐 ——
+  "10207": { "id": 10207, "name": "繁华之音", "effType": 1007, "type": 1,
+    // 「扣除当前所有护盾值，造成伤害后会再对目标造成护盾值的伤害」（官方 FightFeature[11891] act=20655）
+    "shieldConsumeExtraDmg": true, "shieldExtraFeatureId": 11891 },
+  "10328": { "id": 10328, "name": "湮灭", "effType": 1007, "type": 2,
+    // 「该技能击倒敌方时，会对敌方其他誓灵造成被击倒誓灵最大生命值50%的伤害，由敌方均摊」（官方 FightFeature[126951] act=20804）
+    "onKillMaxHpSplitPct": 50, "onKillSplitFeatureId": 126951 },
+  "10339": { "id": 10339, "name": "爆裂炎熔", "effType": 1007, "type": 2,
+    // 「若目标处于石化状态，对目标造成伤害后额外对其周围的敌方造成目标最大生命值20%的伤害」（官方 FightFeature[127001] act=20804）
+    "petrifiedAroundMaxHpPct": 20, "petrifiedAroundFeatureId": 127001 },
+  "10262": { "id": 10262, "name": "实体化接龙", "effType": 1007, "type": 2,
+    // 「技能使用者对敌方额外再造成一次以自身物攻计算的伤害」
+    "extraPhyHit": true },
+  "10201": { "id": 10201, "name": "炎羽之刃", "effType": 1007, "type": 1,
+    // 「使用技能时有50%几率连续攻击2次，第2次攻击的伤害减半」
+    "extraHits": { "count": 1, "pct": 0.5, "chance": 0.5 } },
+  "10400": { "id": 10400, "name": "追光金箭", "effType": 1007, "type": 1,
+    // 「对本回合内被光系技能伤害过的目标造成伤害时，会再攻击一次且该次暴击率提升30%」
+    "lightChaseExtraHit": { "critBonus": 0.30 } }
 }
 
 function getSkillRule(skillId) {

@@ -7,7 +7,10 @@ const reject = (conn, why) => {
   L.log('[chaos] 拒绝：' + why);
   conn.sendToc('m_common_reply_toc', { proto_id: 0 });
 };
-function eligible(b) { return b && L.buildOpenFunctions().includes(17) && !CH.isBusy(S, b); }
+function eligible(b) { return b && L.buildOpenFunctions().includes(17) && !CH.isInLiveFight(S, b); }
+function healBeforeChaos(conn, sid) {
+  if (sid > 0) try { require('./dorm').healBusyBits(conn, [sid]); } catch (e) { /* 自愈异常不阻塞 */ }
+}
 function pushDetail(conn, b) {
   L.pushServantChanges(conn, [{ servant_id: b.id, key: 13, val: Number(b.status2) || 0 },
     { servant_id: b.id, key: 14, val: CH.fantasyGrowthOf(b) },
@@ -19,9 +22,16 @@ function spendPlan(cost) {
   for (const [key, qty] of Object.entries(cost)) {
     const type = Number(key);
     if (!Number.isSafeInteger(qty) || qty < 0) return null;
-    if (type === 30000003 || type === 30000000) {
-      const balance = Number(S.roleAsset[type === 30000003 ? 'silver' : 'gold']);
+    if (type === 30000003) {
+      const balance = Number(S.roleAsset.silver);
       if (!Number.isSafeInteger(balance) || balance < qty) return null;
+      continue;
+    }
+    if (type === 30000000) {
+      // D24②：客户端显示 GlobalData.gold = payGold + givenGold，校验余额须两者相加
+      const pay = Number(S.roleAsset.gold);
+      const given = Number(S.roleAsset.gold_given || 0);
+      if (!Number.isSafeInteger(pay) || !Number.isSafeInteger(given) || pay + given < qty) return null;
       continue;
     }
     let left = qty;
@@ -39,8 +49,9 @@ function spendPlan(cost) {
 }
 function select(conn, obj, node, mask, toc) {
   const sid = Number(obj && obj.servant_id), choice = Number(obj && obj.chaos_id);
+  healBeforeChaos(conn, sid);
   const b = S.servants.find(x => x.id === sid);
-  if (!eligible(b) || !CH.berserkOf(b) || ![0, node].includes(choice) || (choice && !CH.levelOf(b, node))) return reject(conn, '路线未解锁或誓灵忙碌');
+  if (!eligible(b) || !CH.berserkOf(b) || ![0, node].includes(choice) || (choice && !CH.levelOf(b, node))) return reject(conn, '路线未解锁或誓灵战斗中');
   const prev = Number(b.status2) || 0;
   b.status2 = choice ? prev | mask : prev & ~mask;
   try { saveState({ throwOnError: true }); } catch (e) { b.status2 = prev; return reject(conn, '存档失败，已回滚'); }
@@ -50,8 +61,10 @@ function select(conn, obj, node, mask, toc) {
 module.exports = { spendPlan, handlers: {
   m_servant_chaos_upgrade_tos(conn, obj) {
     const sid = Number(obj && obj.servant_id), id = Number(obj && obj.chaos_id);
+    if (!Number.isSafeInteger(sid) || !Number.isSafeInteger(id)) return reject(conn, '参数错误');
+    healBeforeChaos(conn, sid);
     const b = S.servants.find(x => x.id === sid);
-    if (!Number.isSafeInteger(sid) || !Number.isSafeInteger(id) || !eligible(b)) return reject(conn, '入口未开放、参数错误或誓灵忙碌');
+    if (!eligible(b)) return reject(conn, '入口未开放、参数错误或誓灵战斗中');
     const result = CH.canUpgrade(b, id);
     if (!result.ok) return reject(conn, result.reason);
     const plan = spendPlan(result.cost);
@@ -67,8 +80,13 @@ module.exports = { spendPlan, handlers: {
       const cost = result.cost;
       S.roleAsset.silver -= cost[30000003] || 0;
       const gold = cost[30000000] || 0;
-      S.roleAsset.gold -= gold;
-      S.roleAsset.gold_given = Math.max(0, (Number(S.roleAsset.gold_given) || 0) - gold);
+      if (gold > 0) {
+        // D24②：先扣赠送档 gold_given，不足再扣付费档 gold（禁止双扣）
+        const curGiven = Number(S.roleAsset.gold_given) || 0;
+        const useGiven = Math.min(curGiven, gold);
+        S.roleAsset.gold_given = curGiven - useGiven;
+        S.roleAsset.gold = (Number(S.roleAsset.gold) || 0) - (gold - useGiven);
+      }
       const levels = CH.levelsOf(b); levels[id] = result.next;
       b.chaos = Object.entries(levels).map(([id, val]) => ({ id: Number(id), val }));
       b.dream_lv = CH.fantasyGrowthOf(b);

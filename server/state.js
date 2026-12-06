@@ -1143,6 +1143,50 @@ function loadState() {
       log('[state] 自律派遣自愈：finished 无 results → 退回未结算（领奖时重跑）');
     }
   }
+  // 编队槽位空洞 + 跨区重复自愈（不设 migrations 门，幂等）：
+  // 历史版本 m_team_formation_change_tos 下阵/拖拽/跨队移动原地置 0 不紧缩，会在存档里留下
+  // [0, X, 0] / [0, X, Y] / [X, 0, Y] 等带洞数组 ⇒ 客户端 getTeams() 剥 0 算出的 nth 错打已占槽位，
+  // 导致 1/3 号位无法添加角色。此处启动时就地左对齐紧缩并清理过期的 fight_field/fight_bench。
+  if (S.formations && typeof S.formations === 'object') {
+    const compact3 = arr => {
+      const out = [];
+      if (Array.isArray(arr)) {
+        for (const raw of arr) {
+          const n = Number(raw);
+          if (n > 0 && !out.includes(n)) {
+            out.push(n);
+            if (out.length >= 3) break;
+          }
+        }
+      }
+      while (out.length < 3) out.push(0);
+      return out;
+    };
+    const same3 = (a, b) => Array.isArray(a) && a.length === 3 && a.every((v, i) => Number(v) === b[i]);
+    let compactedTeams = 0;
+    for (const idx of Object.keys(S.formations)) {
+      const f = S.formations[idx];
+      if (!f || typeof f !== 'object') continue;
+      let changed = false;
+      const nf = compact3(f.field);
+      const nfSet = new Set(nf.filter(id => id > 0));
+      const nb = compact3((Array.isArray(f.bench) ? f.bench : []).filter(id => !nfSet.has(Number(id))));
+      if (Array.isArray(f.field) && !same3(f.field, nf)) { f.field = nf; changed = true; }
+      if (Array.isArray(f.bench) && !same3(f.bench, nb)) { f.bench = nb; changed = true; }
+      if (Array.isArray(f.fight_field)) {
+        const nff = compact3(f.fight_field);
+        if (!same3(f.fight_field, nff)) { f.fight_field = nff; changed = true; }
+      }
+      if (Array.isArray(f.fight_bench)) {
+        const nfb = compact3(f.fight_bench);
+        if (!same3(f.fight_bench, nfb)) { f.fight_bench = nfb; changed = true; }
+      }
+      if (changed) { compactedTeams++; dirtySave = true; }
+    }
+    if (compactedTeams > 0) {
+      log(`[state] 编队空洞自愈：已左对齐紧缩 ${compactedTeams} 支编队的槽位数组`);
+    }
+  }
   // 编队内誓灵状态历史缓存自愈（同步 S.formations[idx].servants 的 status 与 status2 为誓灵真实状态）
   if (S.formations && typeof S.formations === 'object' && Array.isArray(S.servants)) {
     let formationStatusSynced = 0;

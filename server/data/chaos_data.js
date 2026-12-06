@@ -54,13 +54,19 @@ function rageSkillsOf(b) {
   });
 }
 function rageSkillOf(b) { const list = rageSkillsOf(b); return list.includes(Number(b.rage_skill)) ? Number(b.rage_skill) : list[0] || 0; }
-function isBusy(S, b) {
-  if (Number(b.status) & 12) return true;
+function isInLiveFight(S, b) {
+  if (!b) return false;
+  if (Number(b.status) & 8) return true;
   const sid = Number(b.id);
   for (const f of [S.fightState, S.dreamFight, S.towerFight]) {
     if (f && !f.over && ['allies', 'allyBench', 'allAllies'].some(k => (f[k] || []).some(u => Number(u.id) === sid))) return true;
   }
   return false;
+}
+function isBusy(S, b) {
+  if (!b) return false;
+  if (Number(b.status) & 4) return true;
+  return isInLiveFight(S, b);
 }
 function normalize(b) {
   b.chaos = chaosArrayOf(b); b.dream_lv = fantasyGrowthOf(b);
@@ -69,4 +75,4 @@ function normalize(b) {
   b.rage_skill = rageSkillOf(b);
 }
 module.exports = { C, NODES, levelsOf, chaosArrayOf, levelOf, totalOf, nodeOf, prereqOf, costOf, canUpgrade,
-  berserkOf, fantasyGrowthOf, powerGrowthOf, attackAddOf, phyleOf, talentOf, normalAttrsOf, rageSkillsOf, rageSkillOf, isBusy, normalize };
+  berserkOf, fantasyGrowthOf, powerGrowthOf, attackAddOf, phyleOf, talentOf, normalAttrsOf, rageSkillsOf, rageSkillOf, isInLiveFight, isBusy, normalize };

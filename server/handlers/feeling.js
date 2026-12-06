@@ -368,10 +368,12 @@ m_servant_pledge_tos(conn, obj) {
   if (!b) return err(R.ERR.PARAM, '未知誓灵');
   if (R.isMarried(b)) return err(R.ERR.PLEDGE_DONE, '已缔结灵契');
   if (R.feelingOf(b) < R.PLEDGE_NEED_FEELING) return err(R.ERR.PLEDGE_FEELING, `羁绊不足（${R.feelingOf(b)}/${R.PLEDGE_NEED_FEELING}）`);
+  // 先对运行期残留的位 4/8 做真相源自愈（同 dorm.healBusyBits），避免空闲誓灵被 666004 误拒。
+  try { require('./dorm').healBusyBits(conn, [sid]); } catch (e) { /* 自愈异常不阻塞 */ }
   // status 是位掩码（ServantUtil.isLock=getIntNBit(status,1)，bc 实证）：
   // bit1=锁定、bit3=派遣、bit4=出战。官方 666004"誓灵跑出去了"只指出战/派遣（bit3|bit4=12），
   // 锁定（bit1）不该拦——玩家锁的主力卡 99→100 羁绊后被 666004 拒（2026-10-17 azhi 真机实证）。
-  // 与 data/chaos_data.js isBusy 的 `status & 12` 同口径。
+  // 保留 m_common_error_toc 回包（客户端 handleError 弹 666004 Tips）。
   if (Number(b.status) & 12) return err(R.ERR.PLEDGE_BUSY, `誓灵状态占用（status=${b.status}）`);
   const item = FD.PROPOSAL_ITEM;
   const bagNum = S.bagGoods.reduce((n, g) => n + (Number(g.type_id) === item ? Number(g.cur_num) || 0 : 0), 0);

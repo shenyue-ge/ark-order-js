@@ -914,19 +914,27 @@ m_embattle_update_tos(conn, obj) {
   const c = costOfEmbattle();
   log(`[dream] 布阵更新 pos=${pos} servant=${sid}；主队 ${c.main}/${R.MAIN_COST_MAX} 副队 ${c.sub}/${R.SUB_COST_MAX}`);
 },
-// 切换已由暗噬节点解锁的怒气技。
+// 切换已由暗噬节点解锁的怒气技（派遣中放行，仅拦战斗中；官方 1265xxx 错误码）。
 m_chaos_select_rage_skill_tos(conn, obj) {
   const sid = Number(obj && obj.servant_id) || 0;
   const skill = Number(obj && obj.skill_id) || 0;
   const type = Number(obj && obj.type) || R.TYPE_DREAM;
+  if (type !== R.TYPE_DREAM) {
+    return err(conn, 1265004, `怒气技技能组非法 type=${type} servant=${sid}`);
+  }
   const b = S.servants.find(x => x.id === sid);
-  if (type !== R.TYPE_DREAM || !b || !isFuncOpen() || !CH.rageSkillsOf(b).includes(skill) || CH.isBusy(S, b)) {
-    return err(conn, ERR_COPY_ID, `怒气技切换非法 servant=${sid} skill=${skill}`);
+  if (b) try { require('./dorm').healBusyBits(conn, [sid]); } catch (e) { /* 自愈异常不阻塞 */ }
+  if (!b) return err(conn, 1265003, `怒气技切换誓灵不存在 servant=${sid}`);
+  if (!isFuncOpen() || CH.isInLiveFight(S, b)) {
+    return err(conn, 1265004, `怒气技切换被拒（未开放或战斗中）servant=${sid} skill=${skill}`);
+  }
+  if (!CH.rageSkillsOf(b).includes(skill)) {
+    return err(conn, 1265001, `怒气技尚未解锁 servant=${sid} skill=${skill}`);
   }
   const old = b.rage_skill;
   b.rage_skill = skill;
   try { saveState({ throwOnError: true }); }
-  catch (e) { b.rage_skill = old; return err(conn, ERR_COPY_ID, '怒气技存档失败，已回滚'); }
+  catch (e) { b.rage_skill = old; return err(conn, 1265003, '怒气技存档失败，已回滚'); }
   conn.sendToc('m_chaos_select_rage_skill_toc', { type, servant_id: sid, skill_id: skill });
   log(`[dream] 誓灵 ${sid} 怒气技 → ${skill}（${(R.D.RAGE_SKILLS[skill] || {}).name}，费 ${R.rageCostOf(skill)}）`);
 },
@@ -949,25 +957,103 @@ m_copy_dream_quit_tos(conn) {
   pushInfo(conn);
   log('[dream] 退出本次挑战');
 },
-// 快速战斗（跳关）：已达过的关卡免战斗直接判胜并发奖，逐关推进
+// 快速战斗（跳关）：一键扫荡 [s.now .. min(MAX_BARRIER, s.max)]，汇总发奖/里程碑誓灵/经验/星云点
 m_copy_dream_jump_tos(conn) {
   const s = st();
   if (!isFuncOpen()) return err(conn, ERR_COPY_ID, '银匙之门未解锁（需通关 5-4）');
+  if (s.max <= 0) return err(conn, ERR_JUMP_MAX, `尚未通关任意关卡（max=${s.max}）`);
   if (!s.isFight && !startRun(conn)) return err(conn, ERR_JUMP_TIMES, '今日挑战次数已用尽');
-  if (s.now > s.max) return err(conn, ERR_JUMP_MAX, `已到达历史最高关卡（now=${s.now} max=${s.max}）`);
-  const barrier = s.now;
-  const rewards = [], changed = [];
-  for (const it of R.itemRewardOf(barrier)) {
-    changed.push(...grantGoods(it.id, it.num, conn));
-    rewards.push({ type: it.id, num: it.num });
+  const target = Math.min(R.MAX_BARRIER, s.max);
+  if (s.now > target) return err(conn, ERR_JUMP_MAX, `已到达历史最高关卡（now=${s.now} max=${s.max}）`);
+  const from = s.now;
+  // 1) 汇总区间固定材料/里程碑碎片 + 逐关判首通/掷里程碑誓灵掉落 + 累计经验
+  const itemTotals = new Map();
+  const droppedNew = [];
+  const droppedTypes = [];
+  let totalRoleExp = 0, totalServantExp = 0;
+  const servantMod = require('./servant');
+  for (let b = from; b <= target; b++) {
+    for (const it of R.itemRewardOf(b)) {
+      itemTotals.set(it.id, (itemTotals.get(it.id) || 0) + it.num);
+    }
+    // 首通判定必须在回填 s.cleared 之前逐关计算（D6：先判/发奖，再写领取标记）
+    const firstClear = !s.cleared.includes(b);
+    const dropType = firstClear ? R.milestoneServantOf(b) : R.rollServantDrop(b);
+    if (dropType) {
+      const first = handbookMod.isUnlocked(dropType) ? 0 : 1; // 先判后建卡：makeServantBrief 会激活图鉴
+      const brief = makeServantBrief(dropType);
+      if (brief) {
+        servantMod.grantServantBrief(brief);
+        droppedNew.push({ servant: brief, is_first: first });
+        droppedTypes.push(Number(brief.type));
+      }
+    }
+    totalRoleExp += R.roleExpOf(b);
+    totalServantExp += R.servantExpOf(b);
   }
-  if (changed.length) pushGoodsUpdate(conn, changed, 3);
-  s.now = Math.min(R.MAX_BARRIER, barrier + 1);
-  if (barrier >= R.MAX_BARRIER) { s.isFight = 0; s.failTimes = 0; }
+  // 2) 材料/碎片一次性入包 + op=3 按 id 去重 + op=1 单条合并弹窗
+  const changedById = new Map();
+  const popupGoods = [];
+  for (const [typeId, totalNum] of itemTotals.entries()) {
+    for (const g of grantGoods(typeId, totalNum, conn)) {
+      if (g && g.id != null) changedById.set(Number(g.id), g);
+    }
+    popupGoods.push({ id: 0, type_id: typeId, cur_num: totalNum });
+  }
+  const uniqueChanged = [...changedById.values()];
+  // 3) 誓灵经验（弹窗原文「不会失败」→ 上阵主力全额）+ 指挥官经验
+  autoEmbattleIfEmpty();
+  const mainIds = embattleList().filter(e => e.pos < 10).map(e => e.id);
+  const changes = [];
+  let totalServantGained = 0;
+  for (const sid of mainIds) {
+    const b = S.servants.find(x => x.id === sid);
+    if (!b) continue;
+    const r = TRAIN.applyServantExp(b, totalServantExp);
+    totalServantGained += r.gained;
+    if (r.gained > 0) {
+      changes.push({ servant_id: sid, key: CHANGE_ID_EXP, val: r.exp });
+      if (r.level !== r.oldLevel) changes.push({ servant_id: sid, key: CHANGE_ID_LEVEL, val: r.level });
+    }
+  }
+  const roleR = applyRoleExpGain(totalRoleExp);
+  // 4) 回填 s.cleared + 推进进度 + 批量推包 + 单次落盘
+  for (let b = from; b <= target; b++) {
+    if (!s.cleared.includes(b)) s.cleared.push(b);
+  }
+  s.now = target < R.MAX_BARRIER ? target + 1 : R.MAX_BARRIER;
+  if (target >= R.MAX_BARRIER) { s.isFight = 0; s.failTimes = 0; }
+  batchWrites(() => {
+    if (totalServantGained > 0) require('./grow').gainNebula(conn, totalServantGained);
+    // 同 tick 同步宣告：grantServantBrief → sendToc(reward_type:6) → briefedIds.add → pushFameUpdates
+    if (droppedNew.length) {
+      conn.sendToc('m_servant_update_toc', {
+        new: droppedNew, update: [], del: [], reward_type: 6,
+      });
+      if (conn && conn.briefedIds) {
+        for (const x of droppedNew) conn.briefedIds.add(Number(x.servant.id));
+      }
+      try {
+        const MM = require('./moment');
+        MM.onServantObtained(droppedTypes);
+        MM.checkUnlocks(conn);
+      } catch (e) { /* 言灵录异常不阻塞扫荡 */ }
+      altarMod.pushFameUpdates(conn);
+      handbookMod.pushRedPoints(conn);
+    }
+    if (changes.length) pushServantChanges(conn, changes);
+    if (uniqueChanged.length) pushGoodsUpdate(conn, uniqueChanged, 3);
+    if (popupGoods.length) pushGoodsUpdate(conn, popupGoods, 1);
+    pushRoleExpChange(conn);
+    if (roleR.leveledUp) pushRoleLevelup(conn);
+    conn.sendToc('m_copy_dream_jump_toc', {});
+    pushInfo(conn); // 客户端 jump_toc 本地做了 dailyTimes+1（官方客户端笔误），必须补推纠正
+  });
   saveState();
-  conn.sendToc('m_copy_dream_jump_toc', {});
-  pushInfo(conn); // 客户端 jump_toc 本地做了 dailyTimes+1（官方客户端笔误），必须补推纠正
-  log(`[dream] 跳关：第${barrier}关 直接通过 → 进度 ${s.now} 奖励[${rewards.map(r => r.type + '×' + r.num).join(',')}]`);
+  log(`[dream] 一键扫荡：第${from}~${target}关（共${target - from + 1}关）→ 进度 ${s.now}/${R.MAX_BARRIER}`
+    + ` 物品[${popupGoods.map(r => r.type_id + '×' + r.cur_num).join(',')}]`
+    + `${droppedTypes.length ? ' 掉落誓灵[' + droppedTypes.join(',') + ']' : ''}`
+    + ` 经验(指挥官+${totalRoleExp}/主力各+${totalServantExp})`);
 },
 // 买钥之匙（+1 挑战次数，每日 2 次，70/80 水晶）
 m_copy_dream_buy_times_tos(conn) {

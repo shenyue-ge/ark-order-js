@@ -9,6 +9,7 @@ const { energyFieldsOf, energySum, feedGainOf } = ED;
 const FC = require('../data/fight_core');
 const CH = require('../data/chaos_data');
 const EV = require('../data/evolution_rules'); // 进化（升星）：星级门槛/材料需求/替代品折算
+const { ordinarySkinWayOf } = require('../data/enemy_skin'); // 普通/进化皮 getWayID 归一化（与敌方进化皮共用单一真相源）
 const BK = require('../data/break_data');      // 突破（overstep）：吃誓灵数/金币/界限突破材料/官方错误码
 const { SERVANT_SKILLBOOK, skillLearnItemOf } = require('../data/skill_data');
 
@@ -83,23 +84,43 @@ const { LINEUPS, LINEUP_POS } = require('../data/lineup_data');
 // 编队对象（p_formation；客户端 updateFormationInfo 按单对象访问）
 function buildFormation(idx, saved) {
   const f = saved || {};
-  // 悬空 id 出口防御：field/bench 里指向已不存在誓灵的 id（历史存档/漏清引用）不下发——
-  // 统一清成 0（空位），数组长度不变；客户端结算面板对悬空 id 建卡会 roster 查无 nil 索引崩溃
-  const aliveIds = new Set((S.servants || []).map(s => s.id));
-  const cleanSlots = arr => Array.isArray(arr)
-    ? arr.map(id => { const num = Number(id); return (num > 0 && !aliveIds.has(num)) ? 0 : num; })
-    : arr;
-  const field = cleanSlots(normSlots(f.field)), bench = cleanSlots(normSlots(f.bench));
+  // 悬空 id 出口防御 + 强制左对齐紧缩：剔除已不存在誓灵 id 后用 normSlots 左移补尾 0，
+  // 杜绝前导/中间 0 空洞；跨区重复脏数据优先保留主力位。
+  const aliveIds = new Set((S.servants || []).map(s => Number(s.id)));
+  const cleanSlots = arr => normSlots(Array.isArray(arr)
+    ? arr.filter(id => { const num = Number(id); return num > 0 && aliveIds.has(num); })
+    : []);
+  const field = cleanSlots(f.field);
+  const fieldSet = new Set(field.filter(id => id > 0));
+  const bench = cleanSlots((Array.isArray(f.bench) ? f.bench : []).filter(id => !fieldSet.has(Number(id))));
   // 阵型编号 1-6；客户端 changeLineup 用它索引 lineupDataList，0 会 nil 崩布阵面板；
   // 未解锁的编号（存档脏数据/GM 撤销强制解锁）回落 1 突击
   const lineup = unlockedLineups().includes(Number(f.lineup)) ? Number(f.lineup) : 1;
   // 布阵面板（CopyPlanView.updatePositions/getTeamMemberNum）读 fight_field/fight_bench 渲染场上站位/替补，
-  // 全空会让面板空白且点开始提示"当前队伍是空的"——为空时用 field/bench 填充
-  const fightField = cleanSlots(normSlots(Array.isArray(f.fight_field) && f.fight_field.length ? f.fight_field : field));
-  const fightBench = cleanSlots(normSlots(Array.isArray(f.fight_bench) && f.fight_bench.length ? f.fight_bench : bench));
-  // positions[i] = 第 i 个主力的场位格编号（1-6）；为空时按当前阵型给默认站位
-  let positions = Array.isArray(f.positions) ? f.positions.map(Number).filter(n => n >= 1 && n <= 6) : [];
-  if (!positions.length) positions = LINEUP_POS[lineup] || LINEUP_POS[1];
+  // 全空或未设时用 field/bench 填充（仅当 fight_field 自身含有效成员时才采用，防空数组 [0,0,0] 遮蔽 field）
+  const rawFF = Array.isArray(f.fight_field) ? cleanSlots(f.fight_field) : null;
+  const rawFB = Array.isArray(f.fight_bench) ? cleanSlots(f.fight_bench) : null;
+  const fightField = (rawFF && rawFF.some(id => id > 0)) ? rawFF : field;
+  const ffSet = new Set(fightField.filter(id => id > 0));
+  const fightBench = (rawFB && rawFB.some(id => id > 0))
+    ? normSlots(rawFB.filter(id => !ffSet.has(id)))
+    : bench;
+  // positions[i] = 第 i 个主力的场位格编号（1-6）；单/双主力在布阵页拖拽保存后 f.positions 长度
+  // 可能缩为 1~2，后续编队补满 3 人若不补足 3 格，CopyPlanView 会漏渲染 2/3 号且 map_fight 叠在同一格
+  const defPos = LINEUP_POS[lineup] || LINEUP_POS[1] || [1, 3, 5];
+  const posList = [];
+  for (const raw of (Array.isArray(f.positions) ? f.positions : [])) {
+    const n = Number(raw);
+    if (n >= 1 && n <= 6 && !posList.includes(n)) posList.push(n);
+  }
+  for (const p of defPos) {
+    if (posList.length >= 3) break;
+    if (!posList.includes(p)) posList.push(p);
+  }
+  for (let p = 1; posList.length < 3 && p <= 6; p++) {
+    if (!posList.includes(p)) posList.push(p);
+  }
+  const positions = posList.slice(0, 3);
   // S.servants 始终由 field/bench 重建：客户端 getTeamCost 直接 getTeamServant(id).attr.hp，
   // 下发空 S.servants（存档缺键/脏数据）会 nil 索引崩编队界面；teamServantOf 已带满血 attr
   const fServants = field.filter(id => id > 0).map(id => teamServantOf(id, 1, idx))
@@ -316,11 +337,14 @@ function scrubServantRefs(ids) {
   for (const f of Object.values(S.formations || {})) {
     for (const key of ['field', 'bench', 'fight_field', 'fight_bench']) {
       if (Array.isArray(f && f[key])) {
-        f[key] = f[key].map(id => {
+        let hit = false;
+        const kept = [];
+        for (const id of f[key]) {
           const num = Number(id);
-          if (num > 0 && dead.has(num)) { n++; return 0; }
-          return id;
-        });
+          if (num > 0 && dead.has(num)) { n++; hit = true; }
+          else if (num > 0) kept.push(num);
+        }
+        if (hit) f[key] = normSlots(kept);
       }
     }
   }
@@ -427,11 +451,13 @@ function stripServantFromSameGroup(sid, keepIdx) {
     if (idx === Number(keepIdx) || formationGroupOf(idx) !== group) continue;
     const f = S.formations[key];
     const field = normSlots(f.field), bench = normSlots(f.bench);
-    const nf = field.map(id => (Number(id) === n ? 0 : id));
-    const nb = bench.map(id => (Number(id) === n ? 0 : id));
+    const nf = normSlots(field.filter(id => Number(id) !== n));
+    const nb = normSlots(bench.filter(id => Number(id) !== n));
     if (nf.join(',') !== field.join(',') || nb.join(',') !== bench.join(',')) {
       f.field = nf;
       f.bench = nb;
+      delete f.fight_field;
+      delete f.fight_bench;
       f.servants = nf.filter(id => id > 0).map(id => teamServantOf(id, 1, idx))
         .concat(nb.filter(id => id > 0).map(id => teamServantOf(id, 0, idx)))
         .filter(Boolean);
@@ -794,15 +820,7 @@ function servantDetailOf(b) {
   });
 }
 
-// 普通/进化皮肤（actItemID===0）的官方 getWayID 归一化：
-// 全库 329 只誓灵中唯独加百列（1141028）在真机 CfgServantSkin 中整体偏移 +1（1/4/5/6，getWayStr 仍为初始/3/4/5星）。
-// 若该 type 的普通皮含 getWayID===1，则减 1 还原到 0/3/4/5；其余 328 只原样返回。
-function ordinarySkinWayOf(list, sk) {
-  if (!sk || Number(sk.actItemID) !== 0) return -1;
-  const w = Number(sk.getWayID);
-  const shifted = Array.isArray(list) && list.some(x => Number(x.actItemID) === 0 && Number(x.getWayID) === 1);
-  return shifted ? w - 1 : w;
-}
+// ordinarySkinWayOf 已迁至纯数据层 ../data/enemy_skin（顶部导入并保持原样导出，与敌方进化皮单一真相源）。
 
 // 判定某只誓灵是否允许佩戴指定皮肤（m_servant_change_skin_tos / m_servant_type_change_skin_tos 共用唯一口径）：
 //   - 普通/进化皮（actItemID===0）：归一化 getWayID===0（初始）或 3..5 且星级达标（兼容约战 5 只共用 xxx01 与加百列 1/4/5/6）；
@@ -1483,11 +1501,28 @@ m_role_freeshop_get_goods_tos(conn, obj) {
     });
     log(`[skin] GM 免费商店解锁皮肤 item=${goodsId} skin=${skinId}`);
   } else {
-    // 非皮肤道具：入背包（圣器/核心按实例发放，其余堆叠；CfgItems 无配置的跳过防客户端 getItemVO 崩）
-    if (VALID_ITEM_TYPES.has(goodsId)) {
+    const F2 = require('../data/form2_uncovered_data');
+    if (F2.isExTicket(goodsId)) {
+      // GM 商店三件「挑战券」（60000017 / 60000021 / 60000199，三百四十九）：
+      // 官方原为历史限时活动 form=2 门票，零客户端补丁下直接转化为恢复当日 EX 挑战已用次数（1 张=+1 次，上限 30/30）。
+      // 必须先调 MF.exDaily() 完成跨天重置，再用 MF.exDailyLoginPush(conn) 整表推送（指南 C-8）。
+      const MF = require('./map_fight');
+      const ex = MF.exDaily();
+      const before = Number(ex.used) || 0;
+      const delta = Math.max(1, Math.floor(num) || 1);
+      ex.used = Math.max(0, before - delta);
+      saveState();
+      MF.exDailyLoginPush(conn);
+      log(`[GM] 免费商店挑战券 item=${goodsId}×${delta} → EX 今日已用 ${before}→${ex.used}/${MF.EX_COPY_MAX_TIMES}（剩余 ${MF.exRemainTimes()}）${before === 0 ? ' [已满次 no-op]' : ''}`);
+    } else if (F2.isUncoveredForm2(goodsId)) {
+      // 其余未收口 form=2 展示壳（与 audit_form2_uncovered.js 924 条同口径）：
+      // 客户端 ItemConfig.isToBag 拒收 form=2，显式跳过不写入 S.bagGoods 避免污染存档。
+      log(`[GM] 免费商店拦截未收口 form=2 展示壳 item=${goodsId} num=${num}（客户端不进背包，跳过入包）`);
+    } else if (VALID_ITEM_TYPES.has(goodsId)) {
+      // 非皮肤合法道具：入背包或经 grantGoods 统一分流（货币/积分/誓灵代币/称号盒/涂鸦素材/头像框）
       const changed = grantGoods(goodsId, num, conn);
       saveState();
-      pushGoodsUpdate(conn, changed, 3);
+      if (changed.length) pushGoodsUpdate(conn, changed, 3);
       log(`[GM] 免费商店获得物品 item=${goodsId} num=${num}（背包共 ${S.bagGoods.length} 项）`);
     } else {
       log(`[GM] 免费商店物品 item=${goodsId} num=${num}（CfgItems 无配置，跳过入包）`);
@@ -1649,17 +1684,21 @@ m_team_template_info_tos(conn) {
     + (liveLock ? `（存活会话 barrier=${msLock.barrierId} 补锁 [${lockIds.join(',')}]）` : ''));
 },
 // 单成员上下阵（编队界面拖入/点击选择）：客户端 toChangeFormation 发出后
-// 等 m_servant_formation_info_toc（detail）推送刷新界面（无独立 toc）
+// 等 m_servant_formation_info_toc（detail）推送刷新界面（无独立 toc）。
+// 契约（真机 bc64 FormationSelectPanel / BaseFormationItem / ServantPlanData.doTeamChange 实证）：
+//   ① field/bench 恒左对齐紧缩（无前导/中间 0 空洞），否则客户端 getTeams() 剥 0 后按 #compact+1
+//      算出的 nth 会错打到已占槽位，导致 1/3 号空位永无法加人、必须清空重排；
+//   ② 仅队内换位（from > 0）双向互换；队外换入（from === 0）为直接覆盖替换，不把原占位者擅自塞进替补。
 m_team_formation_change_tos(conn, obj) {
-  const teamId = obj.team_id || 1;
-  const nth = obj.nth || 0;      // 客户端语义：1-3 主力位，4-6 备战位（BaseFormationItem.switchTeamMember 备战 +3）
-  const sid = obj.servant_id || 0;
+  const teamId = Number(obj && obj.team_id) || 1;
+  const nth = Number(obj && obj.nth) || 0;      // 客户端语义：1-3 主力位，4-6 备战位，0 下阵
+  const sid = Number(obj && obj.servant_id) || 0;
   const f = S.formations[teamId] = S.formations[teamId] || {};
   let field = normSlots(f.field);
-  let bench = normSlots(f.bench);
+  let bench = normSlots((Array.isArray(f.bench) ? f.bench : []).filter(id => !field.includes(Number(id))));
 
   if (sid > 0 && nth >= 1 && nth <= 6) {
-    // 记录 sid 当前位置（交换回填用）
+    // 记录 sid 当前位置（队内双向交换用）
     let from = 0;
     field.forEach((id, i) => { if (id === sid) from = i + 1; });
     if (!from) bench.forEach((id, j) => { if (id === sid) from = j + 4; });
@@ -1671,39 +1710,40 @@ m_team_formation_change_tos(conn, obj) {
     // 先移除 sid（不可重复上阵）
     field = field.map(id => id === sid ? 0 : id);
     bench = bench.map(id => id === sid ? 0 : id);
-    // 注意：map 生成了新数组，必须重新通过 field/bench 变量写入（不能缓存旧数组引用）
     if (isMainSlot) field[nthIdx] = sid;
     else bench[nthIdx] = sid;
 
-    // 双向交换：被挤下的誓灵回填到 sid 腾出的位置
-    if (occupied > 0 && occupied !== sid) {
-      if (from) {
-        if (from <= 3) field[from - 1] = occupied;
-        else bench[from - 4] = occupied;
-      } else {
-        // sid 原不在编队（如从列表加入），被挤者进备战空位
-        const empty = bench.findIndex(id => !id);
-        if (empty >= 0) bench[empty] = occupied;
-      }
+    // 仅队内换位（from > 0）做双向交换；队外选人替换（from === 0）直接覆盖，被替换者离队
+    if (occupied > 0 && occupied !== sid && from > 0) {
+      if (from <= 3) field[from - 1] = occupied;
+      else bench[from - 4] = occupied;
     }
+    // 操作后强制左对齐紧缩（覆盖同区/跨区拖入空位场景，防止产生 0 空洞）
+    field = normSlots(field);
+    bench = normSlots(bench);
   } else if (sid > 0) {
-    // nth 无效：下阵处理
-    field = field.map(id => id === sid ? 0 : id);
-    bench = bench.map(id => id === sid ? 0 : id);
+    // nth 无效/0：下阵并左对齐紧缩
+    field = normSlots(field.filter(id => id !== sid));
+    bench = normSlots(bench.filter(id => id !== sid));
   } else if (nth >= 1 && nth <= 3) {
-    field[nth - 1] = 0; // 下阵
+    field[nth - 1] = 0;
+    field = normSlots(field);
+  } else if (nth >= 4 && nth <= 6) {
+    bench[nth - 4] = 0;
+    bench = normSlots(bench);
   }
 
   f.field = field;
   f.bench = bench;
+  delete f.fight_field;
+  delete f.fight_bench;
   // 同步 p_team_servant 数组（field 上阵 is_field=1，替补 0）
   f.servants = field.filter(id => id > 0).map(id => teamServantOf(id, 1, teamId))
     .concat(bench.filter(id => id > 0).map(id => teamServantOf(id, 0, teamId)))
     .filter(Boolean);
-  // 同组移动语义（149006 族，二百八十二·续 F）：客户端跨队选人先弹"是否将 X 从队伍A 更换至
-  // 队伍B"确认框（FormationSelectPanel.replaceServantToTeam）再发本协议——sid 若在同组其他队，
-  // 这里从旧队移除（官方=移动），被移除队在下方补推编队数据刷新面板。
-  const movedFrom = sid > 0 ? stripServantFromSameGroup(sid, teamId) : [];
+  // 同组移动语义（149006 族，二百八十二·续 F）：仅在上阵/换位（nth ∈ 1..6）时从同组其他队移出；
+  // 下阵（nth=0）不得误触同组其他队。
+  const movedFrom = (sid > 0 && nth >= 1 && nth <= 6) ? stripServantFromSameGroup(sid, teamId) : [];
   const changedIds = syncServantTeamIds();
   saveState();
   log(`[formation] 变更 team=${teamId} nth=${nth} servant=${sid} field=[${field}] bench=[${bench}]`);
@@ -1722,16 +1762,77 @@ m_team_formation_change_tos(conn, obj) {
   }
   pushServantsTeamChanges(conn, changedIds);
 },
+// 派遣选人确认「该誓灵位于编队中，是否移出编队」（DormDispatchSelectItem.lua:45）：
+// 从全部非战斗锁定编队中移出该誓灵（左对齐紧缩），补推受影响编队刷新 + team_ids 变更。
+m_servant_formation_quit_tos(conn, obj) {
+  const sid = Number(obj && obj.servant_id) || 0;
+  const affected = [];
+  if (sid > 0 && S.formations) {
+    const msLock = S.mapState;
+    const lockedSet = new Set(msLock && msLock.locked ? (msLock.use_team_ids || []).map(Number) : []);
+    for (const key of Object.keys(S.formations)) {
+      const idx = Number(key);
+      if (!idx || lockedSet.has(idx)) continue;
+      const f = S.formations[key];
+      if (!f) continue;
+      const field = normSlots(f.field), bench = normSlots(f.bench);
+      const nf = normSlots(field.filter(id => id !== sid));
+      const nb = normSlots(bench.filter(id => id !== sid));
+      if (nf.join(',') !== field.join(',') || nb.join(',') !== bench.join(',')) {
+        f.field = nf;
+        f.bench = nb;
+        delete f.fight_field;
+        delete f.fight_bench;
+        f.servants = nf.filter(id => id > 0).map(id => teamServantOf(id, 1, idx))
+          .concat(nb.filter(id => id > 0).map(id => teamServantOf(id, 0, idx)))
+          .filter(Boolean);
+        affected.push(idx);
+      }
+    }
+  }
+  const changedIds = syncServantTeamIds();
+  if (affected.length) saveState();
+  conn.sendToc('m_servant_formation_quit_toc', { servant_id: sid });
+  for (const idx of affected) {
+    conn.sendToc('m_servant_formation_info_toc', { detail: buildFormation(idx, S.formations[idx]) });
+  }
+  pushServantsTeamChanges(conn, changedIds);
+  log(`[formation] 移出编队 servant=${sid} 影响队伍 [${affected.join(',') || '无'}]`);
+},
 m_role_servant_formation_tos(conn, obj) {
-  const idx = obj.index == null ? 1 : obj.index;
-  // 合并保存：拖拽提交（toFormation）不带 lineup，整体覆盖会丢掉已换的阵型
+  const idx = obj && obj.index != null ? Number(obj.index) : 1;
   const old = S.formations[idx] || {};
-  S.formations[idx] = Object.assign({}, old, obj);
+  const nf = normSlots(obj && Array.isArray(obj.field) ? obj.field : old.field);
+  const nfSet = new Set(nf.filter(id => id > 0));
+  const nb = normSlots((obj && Array.isArray(obj.bench) ? obj.bench : old.bench || [])
+    .filter(id => !nfSet.has(Number(id))));
+  // 合并保存：CopyPlanView.toFormation 拖拽提交不带 lineup（解码为 0/null），必须保留已换阵型；
+  // 仅当客户端显式提交合法且已解锁的 lineup > 0 时才更新
+  const wantLineup = Number(obj && obj.lineup) || 0;
+  const unlocked = unlockedLineups();
+  const nextLineup = (wantLineup > 0 && unlocked.includes(wantLineup))
+    ? wantLineup
+    : (Number(old.lineup) || 1);
+  const rawPos = (obj && Array.isArray(obj.positions))
+    ? obj.positions.map(Number).filter(n => n >= 1 && n <= 6)
+    : [];
+  const nextPos = rawPos.length ? rawPos : old.positions;
+  const f = S.formations[idx] = Object.assign({}, old, {
+    index: idx,
+    field: nf,
+    bench: nb,
+    lineup: nextLineup,
+  });
+  if (nextPos) f.positions = nextPos;
+  delete f.fight_field;
+  delete f.fight_bench;
+  f.servants = nf.filter(id => id > 0).map(id => teamServantOf(id, 1, idx))
+    .concat(nb.filter(id => id > 0).map(id => teamServantOf(id, 0, idx)))
+    .filter(Boolean);
   // 同组移动语义自愈（二百八十二·续 F）：拖拽只在本队内移动，同组他队若仍挂着同 id
   //（改包/历史脏数据）一并移除，保持组内一灵一队；被移除队在下方补推编队数据。
   const movedFrom = [];
   {
-    const nf = normSlots(S.formations[idx].field), nb = normSlots(S.formations[idx].bench);
     for (const sid of new Set([].concat(nf, nb).filter(id => Number(id) > 0).map(Number))) {
       for (const ridx of stripServantFromSameGroup(sid, idx)) {
         if (!movedFrom.includes(ridx)) movedFrom.push(ridx);

@@ -37,17 +37,18 @@ function pushGoodsEquipState(conn, gids) {
 
 const isEquippedAnywhere = gid => equipOwnersOfGid(gid).length > 0;
 
-function enchantTargetOf(gid) {
-  if (!Number.isSafeInteger(gid) || gid <= 0) return null;
-  const g = goodsOfGid(gid);
-  if (!g || !RD.isRelicType(g.type_id) || g.cur_num !== 1) return null;
-  // 已装备的圣器可培养，正在战斗/派遣的持有者不可改动装备属性。
-  if (equipOwnersOfGid(gid).some(sid => {
+function enchantOwnersInFight(gid) {
+  return equipOwnersOfGid(gid).some(sid => {
     const b = S.servants.find(x => x.id === sid);
-    return b && CH.isBusy(S, b);
-  })) return null;
-  return g;
+    return b && CH.isInLiveFight(S, b);
+  });
 }
+function healRelicOwners(conn, gid) {
+  if (!Number.isSafeInteger(gid) || gid <= 0) return;
+  const owners = equipOwnersOfGid(gid);
+  if (owners.length) try { require('./dorm').healBusyBits(conn, owners); } catch (e) { /* 自愈异常不阻塞 */ }
+}
+const enchantTips = (conn, code) => conn.sendToc('m_common_tips_toc', { code });
 
 module.exports = {
   handlers: {
@@ -265,27 +266,52 @@ m_relic_enchant_info_tos(conn) {
   const relicList = S.bagGoods.filter(g => RD.isRelicType(g.type_id)).map(RD.enchantInfoOf);
   conn.sendToc('m_relic_enchant_info_toc', { relic_list: relicList });
 },
- m_relic_change_enchant_tos(conn, obj) {
-  const g = enchantTargetOf(Number(obj && obj.relic_id)), type = Number(obj && obj.type);
-  if (!g || (type !== 0 && !RD.ENCHANT_PROPS.includes(type))) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
-  RD.normalizeEnchant(g); if (type && !g.enchant_levels[type]) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+m_relic_change_enchant_tos(conn, obj) {
+  const gid = Number(obj && obj.relic_id), type = Number(obj && obj.type);
+  if (!Number.isSafeInteger(gid) || gid <= 0) { enchantTips(conn, 408002); return; }
+  healRelicOwners(conn, gid);
+  const g = goodsOfGid(gid);
+  if (!g || !RD.isRelicType(g.type_id) || g.cur_num !== 1) { enchantTips(conn, 408002); return; }
+  // B1 单机便利口径：放行派遣中持有者，仅拦战斗中持有者
+  if (enchantOwnersInFight(gid)) { enchantTips(conn, 413008); return; }
+  if (type !== 0 && !RD.ENCHANT_PROPS.includes(type)) { enchantTips(conn, 408001); return; }
+  RD.normalizeEnchant(g);
+  if (type && !g.enchant_levels[type]) { enchantTips(conn, 408001); return; }
   const old = g.enchant_type; g.enchant_type = type;
-  try { saveState({ throwOnError: true }); } catch (e) { g.enchant_type = old; conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+  try { saveState({ throwOnError: true }); } catch (e) { g.enchant_type = old; enchantTips(conn, 413009); return; }
   conn.sendToc('m_relic_change_enchant_toc', { relic_id: g.id, type }); conn.sendToc('m_relic_enchant_info_toc', { relic_list: [RD.enchantInfoOf(g)] });
- },
- m_relic_upgrade_enchant_tos(conn, obj) {
-  const g = enchantTargetOf(Number(obj && obj.relic_id)), type = Number(obj && obj.type), mats = Array.isArray(obj && obj.relic_list) ? obj.relic_list.map(Number) : [];
-  if (!g || !RD.ENCHANT_PROPS.includes(type)) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+},
+m_relic_upgrade_enchant_tos(conn, obj) {
+  const gid = Number(obj && obj.relic_id), type = Number(obj && obj.type), mats = Array.isArray(obj && obj.relic_list) ? obj.relic_list.map(Number) : [];
+  if (!Number.isSafeInteger(gid) || gid <= 0) { enchantTips(conn, 413006); return; }
+  // 事务前先对持有者做状态位自愈（可能 saveState + key=3，须排在业务校验/快照之前）
+  healRelicOwners(conn, gid);
+  const g = goodsOfGid(gid);
+  if (!g || g.cur_num !== 1) { enchantTips(conn, 413006); return; }
+  if (!RD.isRelicType(g.type_id) || !RD.ENCHANT_PROPS.includes(type)) { enchantTips(conn, 413001); return; }
+  // B1 单机便利口径：放行派遣中持有者，仅拦战斗中持有者（官方 413008）
+  if (enchantOwnersInFight(gid)) { enchantTips(conn, 413008); return; }
   RD.normalizeEnchant(g); const cfg = RD.enchantConfigOf(g), cur = g.enchant_levels[type] || 0;
   const need = cfg && cfg.nums[cur];
-  if (!cfg || cur >= 5 || !Number.isInteger(need) || !mats.length || mats.length > need || mats.some(id => !Number.isSafeInteger(id) || id <= 0) || mats.includes(g.id) || new Set(mats).size !== mats.length) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+  if (!cfg) { enchantTips(conn, 413001); return; }
+  if (cur >= 5) { enchantTips(conn, 413007); return; }
+  if (!Number.isInteger(need) || !mats.length || mats.length > need || mats.some(id => !Number.isSafeInteger(id) || id <= 0) || mats.includes(g.id) || new Set(mats).size !== mats.length) {
+    enchantTips(conn, 413002); return;
+  }
   const common = cfg.commonItems || [], goods = mats.map(goodsOfGid);
-  if (goods.some(x => !x || !Number.isSafeInteger(x.cur_num) || x.cur_num <= 0 || x.lock === 1 || x.isLock || isEquippedAnywhere(x.id) || (common.includes(Number(x.type_id)) ? false : Number(x.type_id) !== Number(g.type_id) || x.cur_num !== 1))) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+  for (const x of goods) {
+    if (!x || !Number.isSafeInteger(x.cur_num) || x.cur_num <= 0) { enchantTips(conn, 413005); return; }
+    if (x.lock === 1 || x.isLock) { enchantTips(conn, 413004); return; }
+    if (isEquippedAnywhere(x.id)) { enchantTips(conn, 413003); return; }
+    if (!common.includes(Number(x.type_id)) && (Number(x.type_id) !== Number(g.type_id) || x.cur_num !== 1)) {
+      enchantTips(conn, 413002); return;
+    }
+  }
   // 普通同色圣器是单实例；通用圣器可堆叠，一个 gid 的 cur_num 可覆盖多个单位材料。
   const relicUnits = goods.filter(x => !common.includes(Number(x.type_id))).length;
   const commonGoods = goods.filter(x => common.includes(Number(x.type_id)));
   const commonUnits = commonGoods.reduce((n, x) => n + x.cur_num, 0);
-  if (relicUnits > need || relicUnits + commonUnits < need) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+  if (relicUnits > need || relicUnits + commonUnits < need) { enchantTips(conn, 413002); return; }
   const oldGoods = S.bagGoods.slice(), oldCounts = goods.map(x => x.cur_num);
   const oldLevels = Object.assign({}, g.enchant_levels), oldType = g.enchant_type;
   const takes = new Map(goods.filter(x => !common.includes(Number(x.type_id))).map(x => [x, 1]));
@@ -302,13 +328,13 @@ m_relic_enchant_info_tos(conn) {
     }
     g.enchant_levels[type] = cur + 1; if (!g.enchant_type) g.enchant_type = type; saveState({ throwOnError: true });
   }
-  catch (e) { S.bagGoods = oldGoods; goods.forEach((x, i) => { x.cur_num = oldCounts[i]; }); g.enchant_levels = oldLevels; g.enchant_type = oldType; conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+  catch (e) { S.bagGoods = oldGoods; goods.forEach((x, i) => { x.cur_num = oldCounts[i]; }); g.enchant_levels = oldLevels; g.enchant_type = oldType; enchantTips(conn, 413009); return; }
   conn.sendToc('m_relic_upgrade_enchant_toc', { relic_id: g.id, type });
   const removed = goods.filter(x => Number(x.cur_num) <= 0), updated = goods.filter(x => Number(x.cur_num) > 0);
   if (removed.length) pushGoodsUpdate(conn, removed, 2);
   if (updated.length) pushGoodsUpdate(conn, updated, 3);
   // 更新背包实例后再下发附魔权威信息，避免客户端物品刷新丢掉附魔缓存。
   conn.sendToc('m_relic_enchant_info_toc', { relic_list: [RD.enchantInfoOf(g)] });
- },
+},
   },
 };

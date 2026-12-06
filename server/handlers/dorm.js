@@ -21,7 +21,17 @@ function buildingMaxLevel(bdId) { return BUILDING_MAX_LEVEL[bdId] || 10; }
 const DISP = require('../data/dispatch_data');
 const FC = require('../data/fight_core');   // natureOf（与客户端 Util.indexNum(typeId,4,4) 同口径）
 const HB = require('../data/handbook_data'); // DIALOGUE（派遣语音 AUDIO_DISPATCHER=24 的存在性判定）
+const CH = require('../data/chaos_data');    // talentOf（因幡白兔 20170 幸运之兆判定）
 const FEELR = require('../data/feeling_rules'); // STATUS_DORM_REST（休息位 status 位）等共享口径
+// 因幡白兔（1325007 / 20170 幸运之兆）：派遣队伍携带时，领奖有 30% 几率使全部掉落额外增加 50%（至少 +1）
+const LUCKY_OMEN_CHANCE = 0.30;
+function hasLuckyOmen(servantIds) {
+  for (const sid of servantIds || []) {
+    const b = S.servants.find(s => Number(s.id) === Number(sid));
+    if (b && CH.talentOf(b) === 20170) return true;
+  }
+  return false;
+}
 // 结果面板第 1 张誓灵卡会播派遣语音（HandbookConst.AUDIO_DISPATCHER=24）。客户端直接
 // `HandbookConfig.getServantDialogue(type)[24].text`，缺这段台词的誓灵排第一会 index nil 崩。
 function hasDispatchVoice(servantId) {
@@ -1310,7 +1320,8 @@ m_building_crusade_dispatch_tos(conn, obj) {
   S.dormState.troops = troops.filter(t => Number(t.crusade_id) !== crusadeId);
   S.dormState.troops.push(troop);
   // 派遣位：status bit2（=4，ServantConst.STATUS_DISPATCH）。不置位的话客户端选人面板的
-  // ServantUtil.isDispatch 恒 false（派出的人还能被选中）、chaos_data.isBusy 也不拦暗噬等。
+  // ServantUtil.isDispatch 恒 false（派出的人还能被选中），协会入住(489004)/灵契(666004)/消耗保护等依赖此位。
+  // 注：2026-12-06 口径翻转起，暗噬强化与圣器附魔按拍板放行派遣位（仅拦战斗中），不再受位 4 拦截。
   const statusChanges = [];
   for (const b of bs) {
     const st = (Number(b.status) || 0) | 4;
@@ -1423,6 +1434,7 @@ m_building_crusade_reward_tos(conn, obj) {
 
   // ---- 产物（按配置随机区间） ----
   const effMul = 1 + 0.02 * require('./grow').starLv(44); // 星图节点 44：派遣资源 +2%/级
+  const luckyTriggered = hasLuckyOmen(troop.servant_ids) && (Math.random() < LUCKY_OMEN_CHANCE);
   const rewards = [];
   const grantedGoods = [];
   let silverGain = 0, goldGain = 0, vitGain = 0, roleExpGain = 0;
@@ -1432,8 +1444,9 @@ m_building_crusade_reward_tos(conn, obj) {
     // 区间随机；资源类（金币/体力/御灵士经验）吃星图效率加成，道具类不吃
     const roll = lo >= hi ? lo : lo + Math.floor(Math.random() * (hi - lo + 1));
     const isResource = typeId === 30000001 || typeId === 30000002 || typeId === 30000003 || typeId === 30000000;
-    const num = isResource ? Math.round(roll * effMul) : roll;
+    let num = isResource ? Math.round(roll * effMul) : roll;
     if (num <= 0) continue;   // [0,1] 摇到 0 = 该次没掉，属官方区间语义
+    if (luckyTriggered) num += Math.max(1, Math.round(num * 0.5));
     // 死箱转换（二百七十八）：进化素材Lv1/2/3 客户端无消费口，grantGoods 发放时转百变素材模型；
     // 结算面板是"这次实际得到什么"的一次性展示，必须报实收 id（预览类界面才允许保持官方配置原样）
     rewards.push({ type: L.substituteBoxTypeId(typeId), num });
@@ -1512,7 +1525,7 @@ m_building_crusade_reward_tos(conn, obj) {
   log(`[dorm] 派遣奖励 task=${crusadeId}(${task.name}) 完成：`
     + `金币+${silverGain} 水晶+${goldGain} 体力+${vitGain} 御灵士经验+${roleExpGain}`
     + ` 道具=[${grantedGoods.map(g => `${g.type_id}x${g.cur_num}`).join(',') || '无'}]`
-    + ` 誓灵经验+${servantExp}/只${effMul > 1 ? `（效率提升×${effMul.toFixed(2)}）` : ''}`);
+    + ` 誓灵经验+${servantExp}/只${effMul > 1 ? `（效率提升×${effMul.toFixed(2)}）` : ''}${luckyTriggered ? '（幸运之兆20170触发）' : ''}`);
 },
 // 协会列表（打开选人弹窗 DormSelectedPopupPanel.open 时发）。客户端 updateDormList 只消费
 // dorm_id/slots（S.servants 随后 m_dorm_detail_toc 全量下发），单协会即可。
@@ -1607,23 +1620,24 @@ m_dorm_reset_tos(conn, obj) {
 m_dorm_servant_in_tos(conn, obj) {
   const slot = Number((obj && obj.slot) || 0);
   const sid = Number((obj && obj.servant_id) || 0);
-  // 拒绝分支一律回包（D2）：裸 return 会让客户端弹 NetWaitPanel 转圈
-  const reject = why => {
-    log(`[dorm] 入住被拒：${why}（slot=${slot} servant=${sid}）`);
-    conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+  // 拒绝分支一律发官方错误码 Tips（CfgErrorCode 489xxx，同时满足 D2 回包）：
+  // 489003 此休息位还未解锁 / 489004 誓灵正在执行任务中 / 489005 誓灵不存在
+  const reject = (code, why) => {
+    log(`[dorm] 入住被拒(${code})：${why}（slot=${slot} servant=${sid}）`);
+    conn.sendToc('m_common_tips_toc', { code });
   };
   if (slot < 1 || slot > 6 || slot > S.dormState.slots) {
-    return reject(`非法槽位（已解锁 ${S.dormState.slots}）`);
+    return reject(489003, `非法槽位（已解锁 ${S.dormState.slots}）`);
   }
   const b = S.servants.find(s => Number(s.id) === sid);
-  if (!b) return reject('未知誓灵');
+  if (!b) return reject(489005, '未知誓灵');
   // 过期派遣位先自愈（同 healBusyBits 注释）：位 4 残留会让入住被误拒。
   healBusyBits(conn, [sid]);
-  // 派遣中不能入住：反方向的互斥（派遣出发时会自动离位，见 dispatch handler；反向仍硬拦）。
+  // 派遣中不能入住：官方 489004 互斥（派遣出发时会自动离位，见 dispatch handler；反向仍硬拦）。
   // 不拦的话同一只誓灵可以同时"派遣中 + 休息中"，补给站还会给外面的人发休息经验。
   if (((Number(b.status) || 0) & 4)
     || (S.dormState.troops || []).some(t => (t.servant_ids || []).some(x => Number(x) === sid))) {
-    return reject('该誓灵正在派遣中');
+    return reject(489004, '该誓灵正在派遣中');
   }
   // 同一誓灵换槽：保留原记录（since/collectAt 锚点不清零，休息时长不因换槽损失）；
   // 目标槽原入住者 = 被顶掉离位：满足度结清 + 未领小惊喜自动入包 + 清 bit10。
@@ -1929,7 +1943,10 @@ m_dorm_unlock_tos(conn, obj) {
   DISP: DISP, dispatchCap: dispatchCap, buildingMaxLevel: buildingMaxLevel,
   checkDispatchConds: checkDispatchConds, dispatchVitCost: dispatchVitCost,
   sendCrusadeDetail: sendCrusadeDetail, hasDispatchVoice: hasDispatchVoice,
+  hasLuckyOmen: hasLuckyOmen, LUCKY_OMEN_CHANCE: LUCKY_OMEN_CHANCE,
   // 自律派遣解锁判据（通关主线 3-4）：主城快捷面板"自律派遣"app 图标（role.js m_main_app_*）
   // 与 tab6 的 101 卡片必须同判据，否则图标可点、面板 tab6 空心（D20"卡片空白"同族）。
   autoDispatchUnlocked: autoDispatchUnlocked,
+  // 运行期状态位 4/8 真相源自愈（供 relic/chaos/dream/feeling 消费口在事务前调用）
+  healBusyBits: healBusyBits,
 };

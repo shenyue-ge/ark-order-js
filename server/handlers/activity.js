@@ -57,6 +57,11 @@ const ACT_OPEN = [
   //    ② SummonDecomposeSelectPanel.initUI → 誓约破除面板的"回响之契"列显隐。
   //    不下发 → 两处入口全部隐藏，回响商店在客户端任何路径都不可达（道具 form=2 不进背包）。
   { id: 1009, state: 2 }, // 召唤回响（凭神回响开关；actKind=0 纯开关，见上）
+  // ⭐ 1010「唤灵殿堂」= 同 1009/1012/1013 款的 actKind=0 纯开关（CfgActivity[1010] 无 viewClass，
+  //    不进主页 banner 与活动面板列表）。消费点：CopyPvpEnterItem.onGUI 对 CfgCopy.copySelectTabs
+  //    中 DareBanner(actID=1010) 先判 isOpenAct(1010)，未下发则卡片置灰显示「活动搭建中」；
+  //    通关 3-1 进度门由 GuideConst.FUNC_ID_AFFINITY=10（lib.js FUNC_UNLOCK）独立承担。
+  { id: 1010, state: 2 }, // 唤灵殿堂（羁绊副本入口开关；actKind=0 纯开关，见上）
   // ⭐ 1013「银匙之门」= 同 1009 款的 actKind=0 纯开关（CfgActivity[1013] 无 viewClass）。
   //    全客户端唯一消费点：CopyMainLineView.onOpenMainView → Util.setActive(btnDream, isOpenAct(1013))
   //    ——主线页左侧「银匙之门」入口按钮的显隐唯一判据。不下发 → 按钮永久隐藏（二百九十九，
@@ -442,7 +447,7 @@ function grantMissionRewards(conn, rewards, opts) {
       assetChanged = true;
       popupGoods.push({ id: 0, type_id: typeId, cur_num: num, bag_type: 1 });
     } else if (typeId === 30000000) {
-      S.roleAsset.gold += num;
+      // 客户端 GlobalData.gold = payGold + givenGold（指南 D24②），赠送水晶只加 gold_given 防双计
       S.roleAsset.gold_given += num;
       assetChanged = true;
       popupGoods.push({ id: 0, type_id: typeId, cur_num: num, bag_type: 1 });

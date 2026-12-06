@@ -92,8 +92,8 @@ const KIND_GOODS = 0, KIND_SKIN = 1, KIND_GIFTS = 2, KIND_SERVANT = 3, KIND_RECH
 const KIND_NAME = { 0: 'GOODS', 1: 'SKIN', 2: 'GIFTS', 3: 'SERVANT', 4: 'RECHARGE' };
 
 // ---- 收集所有商店（用服务端真出口 itemP，保证与线上下发一致）----
-// shopDefs 覆盖：1/2/3/5/11/12/34-44/50/55/59/71/74/99
-const SHOP_IDS = [1, 2, 3, 5, 11, 12, 50, 55, 59, 71, 74, 99]
+// shopDefs 覆盖：1/2/3/5/9/11/12/34-44/50/55/59/71/74/99
+const SHOP_IDS = [1, 2, 3, 5, 9, 11, 12, 50, 55, 59, 71, 74, 99]
   .concat(Array.from({ length: 11 }, (_, i) => 34 + i));   // 34..44
 
 const rows = [];

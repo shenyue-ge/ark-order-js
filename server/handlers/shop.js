@@ -188,6 +188,7 @@ function shopDefs(shopId) {
   if (shopId === 2) return D.SKIN_GOODS;
   if (shopId === 3) return D.SHOP3_GOODS;
   if (shopId === 5) return D.SHOP5_GOODS;
+  if (shopId === 9) return D.SHOP9_GOODS;     // 唤灵殿堂兑换屋（唤灵碎块 score 13，走 m_shop_*）
   if (shopId === 11) return D.SHOP11_GOODS;   // 契约兑换（破碎之契）
   if (shopId === 12) return D.SHOP12_GOODS;   // 祈神仪式（破碎之契·稀有档）
   if (shopId === 50) return D.SHOP50_GOODS;   // 小千日记军需商店（饼干 score 2134）
@@ -321,7 +322,13 @@ m_shop_buy_tos(conn, obj) {
   }
 
   const tx = shopTxSnapshot();
-  if (def.currency === D.CRYSTAL) {
+  if (def.scoreCurrency) {
+    if (L.getScore(def.currency) < cost) {
+      log(`[shop] 积分不足：shop=${shopId} score=${def.currency} 需 ${cost} 有 ${L.getScore(def.currency)}`); return reply();
+    }
+    // 事务内先静默扣内存（不提前推 toc），发奖落盘成功后统一 L.pushScoreChange；异常回滚后重推双保险
+    L.addScore(null, def.currency, -cost);
+  } else if (def.currency === D.CRYSTAL) {
     if ((Number(S.roleAsset.gold) || 0) + (Number(S.roleAsset.gold_given) || 0) < cost) {
       log(`[shop] 水晶不足：需 ${cost} 有 ${S.roleAsset.gold + S.roleAsset.gold_given}`); return reply();
     }
@@ -403,14 +410,17 @@ m_shop_buy_tos(conn, obj) {
     changed = L.grantGoods(def.type_id, def.num * num, conn);
   } catch (e) {
     restoreShopTx(tx);
+    if (def.scoreCurrency) L.pushScoreChange(conn, def.currency);
     log(`[shop] 商品发放失败，已回滚购买：${e.message}`);
     return reply();
   }
   saveState();
+  if (def.scoreCurrency) L.pushScoreChange(conn, def.currency);
   L.pushAssetChange(conn);
   if (changed.length) L.pushGoodsUpdate(conn, changed, 3);   // 必须显式 3(GOODS_OP_UPDATE)：传 [] 会编码成 0，客户端不入包（真机实证 2026-08-24）
   conn.sendToc('m_shop_buy_toc', { shop_id: shopId, id: gid, num, opt });
-  log(`[shop] 购买 shop=${shopId} goods=${gid} ${def.type_id}×${def.num * num}，扣${def.currency === D.CRYSTAL ? '水晶' : '金币'} ${cost}`);
+  const curLabel = def.scoreCurrency ? `积分(${def.currency})` : (def.currency === D.CRYSTAL ? '水晶' : '金币');
+  log(`[shop] 购买 shop=${shopId} goods=${gid} ${def.type_id}×${def.num * num}，扣${curLabel} ${cost}`);
 },
 // 购物车批量购买（御灵士商城 GrowShopPanel.onClickBtnBuyTry：试穿列表一键购）。
 // tos.list=[p_kvt{id:shop_id, val:goods_id, type:1}]；逐条走 m_shop_buy_tos 同款校验/扣费/入包，

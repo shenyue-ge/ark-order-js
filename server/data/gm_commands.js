@@ -327,8 +327,8 @@ module.exports = {
       const changes = [], busy = [], berserkSkins = new Set();
       let touched = 0, berserkN = 0, firstBerserkSid = 0;
       for (const b of ctx.S.servants) {
-        // 派遣位/战斗位（status 4/8）与在场单位不动——战斗会话持单位快照，改了也不生效还添乱
-        if (CH.isBusy(ctx.S, b)) { busy.push(b.id); continue; }
+        // 战斗位（status 8）与在场单位不动——战斗会话持单位快照，改了也不生效还添乱；派遣中誓灵已放行暗噬
+        if (CH.isInLiveFight(ctx.S, b)) { busy.push(b.id); continue; }
         if (clear) {
           b.chaos = [];
         } else {
@@ -523,6 +523,7 @@ module.exports = {
       s.defeated = all.slice();
       ctx.save();
       dare.handlers.m_dare_info_tos(ctx.conn);
+      dare.pushRedPoints(ctx.conn);
       return ctx.ok(`已战胜 ${s.defeated.length}/${all.length}，全章节开放（首通未领的仍可领）`);
     },
   },
@@ -543,6 +544,7 @@ module.exports = {
       if (!s.defeated.includes(bid)) s.defeated.push(bid);
       ctx.save();
       dare.handlers.m_dare_info_tos(ctx.conn);
+      dare.pushRedPoints(ctx.conn);
       const b = D.BOSS_LIST[bid];
       return ctx.ok(`章节${ch}难度${diff}「${b ? b.title : bid}」已标记战胜（首通奖励可领）`);
     },
@@ -557,6 +559,7 @@ module.exports = {
       s.gotItems = [];      // 每周已领重置
       ctx.save();
       dare.handlers.m_dare_info_tos(ctx.conn);
+      dare.pushRedPoints(ctx.conn);
       return ctx.ok('已进入下一期：战胜记录/每周奖励重置（首通领取记录保留）');
     },
   },

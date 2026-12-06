@@ -385,10 +385,30 @@ const SHOP71_GOODS = [
   { id: 71008, type_id: 28000001, num: 1, price: 45, currency: SOCK_ID, total_times: 3 },    // 熊猫礼物盒
 ];
 
+// 商店9 唤灵殿堂兑换屋（CopyDarePanel.onClickBtnExchange → ShopExchangePopupPanel，
+// 真机走 m_shop_detail_tos([9]) / m_shop_buy_tos(9, id, num)；CfgShop[9].scoreType = 13 唤灵碎块 31000016）
+const SCORE_DARE = 13;
+const SHOP9_GOODS = [
+  { id: 9001, type_id: 31141007, num: 1, price: 35, currency: SCORE_DARE, scoreCurrency: true, total_times: 10 }, // 黄金史莱喵（誓灵凭证 → grantGoods 转誓灵）
+  { id: 9002, type_id: 31000013, num: 1, price: 40, currency: SCORE_DARE, scoreCurrency: true, total_times: 10 }, // 通用型圣器-改（圣器附魔通用材料）
+  { id: 9003, type_id: 31000026, num: 1, price: 40, currency: SCORE_DARE, scoreCurrency: true, total_times: 10 }, // 通用型信仰-改（信仰洗练通用材料）
+  { id: 9004, type_id: 21007000, num: 1, price: 30, currency: SCORE_DARE, scoreCurrency: true, total_times: 20 }, // 原初圣器遗物箱
+  { id: 9005, type_id: 21104000, num: 1, price: 30, currency: SCORE_DARE, scoreCurrency: true, total_times: 20 }, // 原初核心遗物箱
+  { id: 9006, type_id: 21500038, num: 1, price: 30, currency: SCORE_DARE, scoreCurrency: true, total_times: 20 }, // 原初信仰遗物箱
+  { id: 9007, type_id: 71000001, num: 1, price: 25, currency: SCORE_DARE, scoreCurrency: true, total_times: 20 }, // 泛用型元素精灵
+  { id: 9008, type_id: 31000015, num: 5, price: 20, currency: SCORE_DARE, scoreCurrency: true, total_times: 30 }, // 薛定谔的圣器块（60 合成薛定谔原初圣器）
+  { id: 9009, type_id: 20016002, num: 20, price: 15, currency: SCORE_DARE, scoreCurrency: true, total_times: 50 }, // 闪耀的自然结晶（训练素材）
+  { id: 9010, type_id: 20000905, num: 2, price: 15, currency: SCORE_DARE, scoreCurrency: true, total_times: 50 }, // 百变素材模型 Lv3
+  { id: 9011, type_id: 20000904, num: 5, price: 10, currency: SCORE_DARE, scoreCurrency: true, total_times: 50 }, // 百变素材模型 Lv2
+  { id: 9012, type_id: 20000000, num: 2, price: 15, currency: SCORE_DARE, scoreCurrency: true, total_times: 50 }, // 秩序之契（进化素材）
+  { id: 9013, type_id: 30000003, num: 5000, price: 10, currency: SCORE_DARE, scoreCurrency: true, total_times: 99 }, // 金币
+];
+
 module.exports = {
   CRYSTAL, GOLD, OPEN_SHOPS,
   SHOP5_GOODS, SHOP3_GOODS, SKIN_GOODS,
   SCORE_ID, SHOP11_GOODS, SHOP12_GOODS, BISCUIT_ID, SHOP50_GOODS, DECOMPOSE, SOCK_ID, SHOP71_GOODS, CHOCO_ID, SHOP55_GOODS, LUNCH_ID, SHOP59_GOODS,
+  SCORE_DARE, SHOP9_GOODS,
   SPECIAL_POOL, SPECIAL_SIZE, SPECIAL_BASE_ID, REFRESH_COST,
   SILVER_COST, SILVERS,
 };

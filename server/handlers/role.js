@@ -80,7 +80,7 @@ const GM_NAMES = {
   m21_star: '设置星级', m21_evolution_mats: '补齐进化材料', m21_daily_open: '曜日副本强制全开',
   m21_daily_times: '曜日副本已用次数', m21_daily_reset: '重置曜日副本',
   m21_story_reward_reset: '重置主线首通奖励', m21_double: '双倍次数', m21_pass_chapter: '通关至第 N 章',
-  m21_ex_reset: 'EX挑战关自测(0-3|clear)',
+  m21_ex_reset: 'EX挑战关自测(0-30|clear)',
   m21_clear_stage: '清空指定关卡通关记录（复测章末解锁）',
   m21_feeling: '设置羁绊', m21_rest: '休息快进N小时', m21_break_mats: '补齐突破材料', m21_goods: '获得道具',
   m21_furnitures: '获得家具', m21_summon_pack: '召唤自测包', m21_affinity_mats: '灵契材料',
@@ -905,7 +905,7 @@ function gmDispatch(conn, msg) {
     const s = dm.st();
     const n = Math.min(DR.MAX_BARRIER, Math.max(1, parseInt(parts[1]) || 1));
     s.now = n;
-    s.max = Math.max(s.max, parts.length >= 3 ? (parseInt(parts[2]) || 0) : n - 1);
+    s.max = Math.max(s.max, parts.length >= 3 ? (parseInt(parts[2]) || 0) : n);
     s.isFight = 1;
     s.failTimes = 0;
     saveState();
@@ -1230,6 +1230,7 @@ function triggerLoginPushes(conn) {
     if (!isAlive()) return;
     const hidden = Object.keys(S.redPointHidden || {}).map(Number).filter(Boolean);
     if (hidden.length) conn.sendToc('m_red_point_toc', { red_points: hidden.map(id => ({ id, val: 0 })) });
+    require('./dare').pushRedPoints(conn);
   }, 2550);
   // 主线 EX 挑战关：每日次数 20004（同通道 m_activity_daily_toc 全量；不推则"次数：x/3"恒 3/3）
   setTimeout(() => { if (isAlive()) require('./map_fight').exDailyLoginPush(conn); }, 2650);

@@ -161,8 +161,8 @@ const MAP_CONFIGS = {
       // 道中3：巫妖(暗) + 杜拉罕(暗) + 潘多拉(暗) + 无名怪(暗)
       1020103: [[{ type: 1126002, hp: 96, level: 6 }, { type: 1226002, hp: 104, level: 6 }, { type: 1426010, hp: 110, level: 6 }, { type: 2011001, nature: 6, hp: 95, level: 5 }]],
       // 道中4：魑魅(水) + 魍魉(土) + 无名怪(暗) + 无名怪(风)
-      // 魑魅/魍魉 wiki 属性与 type 原生相反（魑魅 1514010 原生土、魍魉 1511011 原生水），按 wiki 手写 nature
-      1020104: [[{ type: 1514010, nature: 1, hp: 103, level: 6 }, { type: 1511011, nature: 4, hp: 103, level: 6 }, { type: 2011001, nature: 6, hp: 105, level: 6 }, { type: 2011004, nature: 3, hp: 90, level: 5 }]],
+      // 魑魅(1514010 原生土)/魍魉(1511011 原生水) 按原生属性（2026-12-06 口径切换，不再沿用 wiki 互换错标）
+      1020104: [[{ type: 1514010, hp: 103, level: 6 }, { type: 1511011, hp: 103, level: 6 }, { type: 2011001, nature: 6, hp: 105, level: 6 }, { type: 2011004, nature: 3, hp: 90, level: 5 }]],
       // 道中5：奇美拉(火) + 塞壬(水) + 格里芬(风) + 狄俄尼索斯(水)
       1020105: [[{ type: 1412013, hp: 98, level: 6 }, { type: 1411012, hp: 85, level: 6 }, { type: 1413014, hp: 100, level: 6 }, { type: 1431002, hp: 116, level: 5 }]],
       // BOSS：波1 魅魔(暗) + 小精灵(光) + 无名怪(火) → 转场 → 波2 雪女(水) + 镰鼬(风) + 石像鬼(风)
@@ -190,8 +190,8 @@ const MAP_CONFIGS = {
     waves: {
       // 道中1：戈仑(土) + 利维坦(水) + 哥布林(暗)，3 敌
       1020201: [[{ type: 1124001, hp: 138, level: 8 }, { type: 1131009, hp: 139, level: 8 }, { type: 1116008, hp: 139, level: 8 }]],
-      // 道中2：奇美拉(火) + 无名怪(光) + 美杜莎(光,wiki与原生水相反) + 海德拉(光,同)
-      1020202: [[{ type: 1412013, hp: 114, level: 8 }, { type: 2011001, nature: 5, hp: 121, level: 7 }, { type: 1421005, nature: 5, hp: 113, level: 7 }, { type: 1421006, nature: 5, hp: 131, level: 8 }]],
+      // 道中2：奇美拉(火) + 无名怪(光) + 美杜莎(水,原生) + 海德拉(水,原生)
+      1020202: [[{ type: 1412013, hp: 114, level: 8 }, { type: 2011001, nature: 5, hp: 121, level: 7 }, { type: 1421005, hp: 113, level: 7 }, { type: 1421006, hp: 131, level: 8 }]],
       // 道中3：茨木童子(土) + 拉塔托斯克(土) + 魑魅(土) + 无名怪(土)
       1020203: [[{ type: 1324005, hp: 126, level: 9 }, { type: 1024005, hp: 135, level: 9 }, { type: 1514010, hp: 121, level: 8 }, { type: 2011001, nature: 4, hp: 118, level: 8 }]],
       // 道中4：全无名怪 水/土/风/火
@@ -229,9 +229,9 @@ const MAP_CONFIGS = {
       1020304: [[{ type: 1323008, hp: 160, level: 12 }, { type: 2011004, nature: 3, hp: 169, level: 13 }, { type: 1423009, hp: 160, level: 12 }, { type: 1331006, hp: 167, level: 14 }]],
       // 道中5：潘多拉(暗) + 精卫(风) + 沙罗曼达(火) + 因幡白兔(光)
       1020305: [[{ type: 1426010, hp: 180, level: 13 }, { type: 1523009, hp: 161, level: 14 }, { type: 1122014, hp: 169, level: 13 }, { type: 1325007, hp: 182, level: 14 }]],
-      // BOSS：波1 两无名怪(暗/风) + 年(光,wiki与原生风相反) → 转场 → 波2 魍魉(水) + 魑魅(土) + 嫘祖(风)
+      // BOSS：波1 两无名怪(暗/风) + 年(风) → 转场 → 波2 魍魉(水) + 魑魅(土) + 嫘祖(风)
       1020306: [
-        [{ type: 2011001, nature: 6, hp: 176, level: 14 }, { type: 2011004, nature: 3, hp: 167, level: 13 }, { type: 1513012, nature: 5, hp: 176, level: 14 }],
+        [{ type: 2011001, nature: 6, hp: 176, level: 14 }, { type: 2011004, nature: 3, hp: 167, level: 13 }, { type: 1513012, hp: 176, level: 14 }],
         [{ type: 1511011, hp: 181, level: 14 }, { type: 1514010, hp: 181, level: 14 }, { type: 1533005, hp: 202, level: 15 }],
       ],
     },
@@ -363,8 +363,8 @@ const MAP_CONFIGS = {
       1030302: [[{ type: 1412013, hp: 285, level: 27 }, { type: 1425008, hp: 361, level: 28 }, { type: 1524006, hp: 374, level: 27 }, { type: 1434017, hp: 330, level: 28 }]],
       // 道中3：利维坦[水] + 戈仑[土] + 拉塔托斯克[土] + 迦具土[火]
       1030303: [[{ type: 1131009, hp: 380, level: 27 }, { type: 1124001, hp: 374, level: 27 }, { type: 1024005, hp: 320, level: 28 }, { type: 1332013, hp: 299, level: 27 }]],
-      // 道中4：魑魅[水] + 尤格[光] + 魍魉[土] + 麒麟[火]
-      1030304: [[{ type: 1514010, nature: 1, hp: 292, level: 26 }, { type: 2011001, nature: 5, hp: 290, level: 27 }, { type: 1511011, nature: 4, hp: 292, level: 26 }, { type: 1532004, hp: 318, level: 27 }]],
+      // 道中4：魑魅[土] + 尤格[光] + 魍魉[水] + 麒麟[火]
+      1030304: [[{ type: 1514010, hp: 292, level: 26 }, { type: 2011001, nature: 5, hp: 290, level: 27 }, { type: 1511011, hp: 292, level: 26 }, { type: 1532004, hp: 318, level: 27 }]],
       // 道中5：因幡白兔[光] + 精卫[风] + 哥布林[暗] + 嫘祖[风]
       1030305: [[{ type: 1325007, hp: 323, level: 26 }, { type: 1523009, hp: 279, level: 26 }, { type: 1116008, hp: 365, level: 26 }, { type: 1533005, hp: 313, level: 26 }]],
       // BOSS 多波：波1 → 转场 → 波2
@@ -685,8 +685,8 @@ const MAP_CONFIGS = {
       1060105: [[{ type: 1114013, hp: 764, level: 60 }, { type: 1124001, hp: 1094, level: 60 }, { type: 1024005, hp: 890, level: 60 }, { type: 1336015, hp: 948, level: 59 }]],
       // 道中6：因幡白兔[光lv61] + 塞壬[水lv61] + 鸦天狗[风lv60] + 伊登[风lv60]
       1060106: [[{ type: 1325007, hp: 911, level: 61 }, { type: 1411012, hp: 826, level: 61 }, { type: 1313011, hp: 764, level: 60 }, { type: 1033004, hp: 854, level: 60 }]],
-      // 道中7：魑魅[土lv60] + 魍魉[土lv60] + 巴德尔[光lv60] + 霍德尔[暗lv60]
-      1060107: [[{ type: 1514010, hp: 806, level: 60 }, { type: 1511011, nature: 4, hp: 806, level: 60 }, { type: 1035009, hp: 884, level: 60 }, { type: 1036010, hp: 884, level: 60 }]],
+      // 道中7：魑魅[土lv60] + 魍魉[水lv60] + 巴德尔[光lv60] + 霍德尔[暗lv60]
+      1060107: [[{ type: 1514010, hp: 806, level: 60 }, { type: 1511011, hp: 806, level: 60 }, { type: 1035009, hp: 884, level: 60 }, { type: 1036010, hp: 884, level: 60 }]],
       // BOSS 多波：波1 → 转场 → 波2
       1060108 : [[{ type: 1426010, hp: 1024, level: 62 }, { type: 1434017, hp: 929, level: 61 }, { type: 1115003, hp: 943, level: 61 }],
         [{ type: 1033004, hp: 931, level: 62 }, { type: 1015007, hp: 1334, level: 62 }, { type: 2011004, nature: 3, hp: 788, level: 61 }, { type: 1043008, hp: 1059, level: 63 }]],
@@ -739,8 +739,8 @@ const MAP_CONFIGS = {
       1060301: [[{ type: 1035009, hp: 980, level: 65 }, { type: 1015007, hp: 1390, level: 66 }, { type: 1036010, hp: 980, level: 65 }, { type: 1042001, hp: 1080, level: 66 }]],
       // 道中2：荒吐[土lv65] + 茨木童子[土lv66] + 蚩尤[土lv65] + 阿瑞斯[土lv65]
       1060302: [[{ type: 1334002, hp: 1155, level: 65 }, { type: 1324005, hp: 902, level: 66 }, { type: 1534003, hp: 1142, level: 65 }, { type: 1444018, hp: 973, level: 65 }]],
-      // 道中3：戈仑[土lv66] + 美杜莎[水lv65] + 伊邪那美[水lv65] + 迦具土[土lv65]
-      1060303: [[{ type: 1124001, hp: 1225, level: 66 }, { type: 1421005, hp: 921, level: 65 }, { type: 1341001, hp: 1298, level: 65 }, { type: 1332013, nature: 4, hp: 947, level: 65 }]],
+      // 道中3：戈仑[土lv66] + 美杜莎[水lv65] + 伊邪那美[水lv65] + 迦具土[火lv65]
+      1060303: [[{ type: 1124001, hp: 1225, level: 66 }, { type: 1421005, hp: 921, level: 65 }, { type: 1341001, hp: 1298, level: 65 }, { type: 1332013, hp: 947, level: 65 }]],
       // 道中4：克苏[风lv63] + 巫妖[暗lv65] + 玄女[光lv65] + 雪女[水lv64]
       1060304: [[{ type: 2011004, nature: 3, hp: 787, level: 63 }, { type: 1126002, hp: 752, level: 65 }, { type: 1525008, hp: 986, level: 65 }, { type: 1331006, hp: 998, level: 64 }]],
       // 道中5：尤格[土lv63] + 德古拉[暗lv64] + 石像鬼[风lv65] + 玉藻前[暗lv64]
@@ -875,8 +875,8 @@ const MAP_CONFIGS = {
       1070305: [[{ type: 1434017, hp: 1205, level: 74 }, { type: 1015007, hp: 1612, level: 74 }, { type: 1316019, hp: 1117, level: 74 }, { type: 1533005, hp: 1220, level: 74 }]],
       // 道中6：雪女[水lv75] + 玉藻前[暗lv74] + 荒吐[土lv74] + 迦具土[火lv75]
       1070306: [[{ type: 1331006, hp: 1220, level: 75 }, { type: 1336015, hp: 1265, level: 74 }, { type: 1334002, hp: 1368, level: 74 }, { type: 1332013, hp: 1145, level: 75 }]],
-      // 道中7：麒麟[火lv75] + 凤凰[火lv75] + 毕方[火lv75] + 普罗米修斯[火lv75] + 羲和[火lv75]
-      1070307: [[{ type: 1532004, hp: 1160, level: 75 }, { type: 1542013, hp: 1468, level: 75 }, { type: 1522007, hp: 1190, level: 75 }, { type: 1432003, hp: 1145, level: 75 }, { type: 1545002, nature: 2, hp: 1258, level: 75 }]],
+      // 道中7：麒麟[火lv75] + 凤凰[火lv75] + 毕方[火lv75] + 普罗米修斯[火lv75] + 羲和[光lv75]
+      1070307: [[{ type: 1532004, hp: 1160, level: 75 }, { type: 1542013, hp: 1468, level: 75 }, { type: 1522007, hp: 1190, level: 75 }, { type: 1432003, hp: 1145, level: 75 }, { type: 1545002, hp: 1258, level: 75 }]],
       // BOSS 多波：波1 → 转场 → 波2
       1070308 : [[{ type: 1043006, hp: 1297, level: 76 }, { type: 1413015, hp: 1008, level: 76 }, { type: 1426010, hp: 1335, level: 76 }],
         [{ type: 1431002, hp: 1487, level: 76 }, { type: 1441016, hp: 1313, level: 77 }, { type: 1423009, hp: 1252, level: 77 }, { type: 1436004, hp: 1344, level: 77 }]],
@@ -1069,7 +1069,7 @@ const MAP_CONFIGS = {
       1090105: [[{ type: 1134010, hp: 1764, level: 84 }, { type: 1324018, hp: 1427, level: 85 }, { type: 1534003, hp: 1597, level: 85 }, { type: 1324005, hp: 1266, level: 85 }]],
       // BOSS 多波：波1 → 转场 → 波2
       1090108 : [[{ type: 1126002, hp: 1100, level: 86 }, { type: 1226002, hp: 1702, level: 86 }, { type: 1226001, hp: 1376, level: 86 }],
-        [{ type: 1336015, hp: 1686, level: 87 }, { type: 1336023, hp: 1834, level: 87 }, { type: 1326025, hp: 1590, level: 86 }, { type: 1346016, nature: 2, hp: 1616, level: 87 }]],
+        [{ type: 1336015, hp: 1686, level: 87 }, { type: 1336023, hp: 1834, level: 87 }, { type: 1326025, hp: 1590, level: 86 }, { type: 1346016, hp: 1616, level: 87 }]],
     },
     bossPoint: 1090108,
     rewardServant: CH6_10_POOLS[1090100],
@@ -1185,8 +1185,8 @@ const MAP_CONFIGS = {
       1100105: [[{ type: 1733010, hp: 1884, level: 97 }, { type: 1733006, hp: 1835, level: 97 }, { type: 1733002, hp: 1990, level: 97 }, { type: 1133026, hp: 1971, level: 97 }, { type: 1133019, hp: 1923, level: 97 }, { type: 1033004, hp: 1796, level: 97 }]],
       // 道中6：雅典娜[水lv97] + 珀耳塞福涅[暗lv97] + 赫菲斯托斯[火lv97] + 阿尔忒弥斯[光lv97] + 赫拉克勒斯[土lv97]
       1100106: [[{ type: 1441026, hp: 1990, level: 97 }, { type: 1436024, hp: 1932, level: 97 }, { type: 1442025, hp: 2078, level: 97 }, { type: 1445027, hp: 1990, level: 97 }, { type: 1434028, hp: 2281, level: 97 }]],
-      // 道中7：薇儿丹蒂[光lv98] + 兀尔德[水lv98] + 诗寇蒂[火lv98]
-      1100107: [[{ type: 1035012, hp: 2089, level: 98 }, { type: 1031011, hp: 2187, level: 98 }, { type: 1032013, hp: 1971, level: 98 }]],
+      // 道中7：薇儿丹蒂[光lv98] + 兀尔德[水lv98] + 诗寇蒂[火lv98] + 耶梦加得[土lv98]（原 ch10_stages.json 漏属性格）
+      1100107: [[{ type: 1035012, hp: 2089, level: 98 }, { type: 1031011, hp: 2187, level: 98 }, { type: 1032013, hp: 1971, level: 98 }, { type: 1044017, level: 98 }]],
       // BOSS 多波：波1 → 转场 → 波2
       1100108 : [[{ type: 1534003, level: 99 }, { type: 1432003, level: 99 }],
         [{ type: 1331003, level: 99 }, { type: 1033004, level: 99 }]],

@@ -6,6 +6,7 @@
 // 敌方数值官方在服务端生成，客户端无表 → 等级/数量曲线按 wiki 数值锚定（见下），为设计值。
 'use strict';
 const FC = require('./fight_core');
+const ES = require('./enemy_skin');
 
 const VIT_COST = 10;          // 每周每关首次胜利扣体力
 const RECOVER_MAX = 3;        // 恢复次数存量上限
@@ -119,10 +120,11 @@ function crystalPreviewOf(floor) {
   return { id: pool[floor % pool.length], num };
 }
 
-// 面板 BOSS 展示皮肤（monster 字段）：每 10 关轮换一个种族值表内皮肤
+// 面板 BOSS 展示皮肤（monster 字段）：保留 6 个轮换展示 type，按当前层敌方等级升级进化皮
 const BOSS_SKINS = [133100301, 104200101, 143200301, 134601601, 114602301, 133100301];
 function bossSkinOf(floor) {
-  return BOSS_SKINS[Math.floor(floor / 10) % BOSS_SKINS.length];
+  const raw = BOSS_SKINS[Math.floor(floor / 10) % BOSS_SKINS.length];
+  return ES.enemySkinOf(Math.floor(raw / 100), enemyLevelOf(floor));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

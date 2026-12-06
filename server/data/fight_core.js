@@ -17,6 +17,19 @@ const {
 // 状态（rounds/used/servantType）由 map_fight 挂在 unit.element 上，本文件只消费。
 const EL = require('./element_data');
 
+// 官方常规 7 项能力等级（物攻/魔攻/物防/魔防/速度/命中/回避）。
+// 真机图集 fight.ab 仅含 attr_code_{101,102,103,104,105,113,115} 与 PropIcon 同 7 项，
+// 客户端 SceneUnitHeadItem / FightInfoPanel / FightServantInfoPanel 也硬编码为同 7 项；
+// 暴击等级 111 独立于常规能力池之外，不进入随机/全能力操作，且禁走带 act=20001 的 20008
+//（FightAttrChangeItem.spName showWhiteSource=1，查不到 attr_code_111 会飘纯白方块+"会心"旧文案）。
+const STANDARD_STAT_PROPS = Object.freeze([101, 102, 103, 104, 105, 113, 115]);
+// 自然调和（20810 宁芙 / 20940 阿努比斯 / 21170 盖布 / 21160）官方 BWIKI 属性映射：
+// 水(1)→闪避(115), 火(2)→物攻(101), 风(3)→速度(105), 土(4)→物防(103), 光(5)→魔防(104), 暗(6)→魔攻(102)
+const HARMONIZE_NAT_TO_PROP = Object.freeze({ 1: 115, 2: 101, 3: 105, 4: 103, 5: 104, 6: 102 });
+// 智慧磨炼（21850 史蒂芬妮）官方 BWIKI 属性映射：
+// 水(1)→命中(113), 火(2)→物攻(101), 风(3)→速度(105), 土(4)→物防(103), 光(5)→魔防(104), 暗(6)→魔攻(102)
+const WISDOM_TEMPER_NAT_TO_PROP = Object.freeze({ 1: 113, 2: 101, 3: 105, 4: 103, 5: 104, 6: 102 });
+
 // 元素唤醒是否"生效中"（rounds>0）。未装备 = undefined；已唤醒但回合耗尽 = rounds 0。
 function elementAwakeOf(actor) {
   const el = actor && actor.element;
@@ -505,14 +518,21 @@ function gainStat(unit, prop, delta, ctx) {
   if (real === 0) return 0;
   const o = ctx || {};
   if (!o.effects) return real;
+  const isCritStage = Number(prop) === 111;
+  const rawFeatId = o.featureId != null ? o.featureId : (isCritStage ? 60120 : (PROP_FEATURE_IDS[prop] || 20001));
+  // 暴击等级 111 严禁发带 act=20001/20002 的 20008/20000（客户端 fight.ab 无 attr_code_111，会飘纯白方块+"会心"），
+  // 统一降级为无 act 的静默表内条目 60120（客户端仍更新 additionAttr[111] 且零报错零白块）。
+  const safeFeatId = (isCritStage && (Number(rawFeatId) === 20008 || Number(rawFeatId) === 20000)) ? 60120 : rawFeatId;
+  const rawSrcId = o.srcId != null ? o.srcId : (unit.talent || 0);
+  const safeSrcId = (isCritStage && Number(rawSrcId) === 20008) ? 60120 : rawSrcId;
   o.effects.push({
     trigger_count: 0,
     atk_servant_id: o.atkId != null ? o.atkId : unit.id,
     src_servant_id: o.srcServantId != null ? o.srcServantId : unit.id,
     tar_servant_ids: [o.targetId != null ? o.targetId : unit.id],
     src_type: o.srcType != null ? o.srcType : 1,
-    src_id: o.srcId != null ? o.srcId : (unit.talent || 0),
-    id: o.featureId != null ? o.featureId : (PROP_FEATURE_IDS[prop] || 20001),
+    src_id: safeSrcId,
+    id: safeFeatId,
     effect_phase: o.phase != null ? o.phase : 4,
     change_type: 100000,
     change_value: [encodeAttrVal(prop, real)],
@@ -547,7 +567,7 @@ function fireVoidFull(unit, effects, phase, srcAtkId, rng) {
   const atkId = srcAtkId != null ? srcAtkId : unit.id;
   const roll = (typeof rng === 'function') ? rng : Math.random;
   gainStat(unit, 102, 2, { effects, srcId: 21910, atkId, srcServantId: unit.id, phase });
-  const pool = [101, 103, 104, 105, 111, 113, 115];
+  const pool = STANDARD_STAT_PROPS.filter(p => p !== 102);
   const otherP = pool[Math.min(pool.length - 1, Math.floor(roll() * pool.length))] || pool[0];
   gainStat(unit, otherP, 1, { effects, srcId: 21910, atkId, srcServantId: unit.id, phase });
 }
@@ -1014,7 +1034,7 @@ function applyExclusiveCastEffects(actor, cfg, targets, results, ctx) {
   }
   if (cfg.id === 10356) { // 丰满的麦穗：全队随机 3 项 +1 并按生命百分比平均分配生命（方案A）
     const allies = (c.units || []).filter(x => x && x.hp > 0 && x.side === actor.side);
-    allies.forEach(a => [101, 102, 103, 104, 105, 111, 113, 115].sort(() => Math.random() - 0.5).slice(0, 3)
+    allies.forEach(a => STANDARD_STAT_PROPS.slice().sort(() => Math.random() - 0.5).slice(0, 3)
       .forEach(p => gs(a, p, 1, 10356)));
     averageUnitsHpByRatio(allies).forEach(({ unit: a, after, delta }) => {
       if (delta !== 0 && results) {
@@ -1199,10 +1219,9 @@ function applyExclusiveCastEffects(actor, cfg, targets, results, ctx) {
     (c.units || []).filter(x => x && x.hp > 0 && x.side === actor.side).forEach(a => { a.immuneCrit = true; a.holyBless = true; });
   }
   if (cfg.id === 10231) actor.skyGiftStacks = (actor.skyGiftStacks || 0) + 1; // 披靡的烈风：+1 层天之赐
-  if (cfg.id === 10307) { // 诸天主宰：消耗所有天之赐
+  if (cfg.id === 10307) { // 诸天主宰：消耗所有天之赐（临时暴击等级+1/层，不写常驻 statLevels[111] 避免双计与 20008 白块）
     const n = actor.skyGiftStacks || 0;
     if (n > 0) {
-      gs(actor, 111, n, 10307); // 等价重构：走 gainStat（钳制/免疫/事件统一）
       actor.nextCritBonus = (actor.nextCritBonus || 0) + n; // 临时暴击等级（本回合结算用，不写面板）
       gs(actor, [101, 102, 103, 104, 105][Math.floor(Math.random() * 5)], 2 * n, 10307);
       actor.skyGiftStacks = 0;
@@ -1376,8 +1395,18 @@ function flattenEffects(effects) {
   const hpBucketIdx = new Map();
   for (const e of effects || []) {
     if (isZeroAttrChange(e)) continue;
-    for (const x of splitEffectByTarget(sanitizeEffectTargets(e))) {
+    for (let x of splitEffectByTarget(sanitizeEffectTargets(e))) {
       if (isZeroAttrChange(x)) continue;
+      // 出口结构性守卫：暴击等级 111 严禁携带 act=20001/20002 的 20008/20000（fight.ab 无 attr_code_111，会飘纯白方块），
+      // 兜底改写为表内无 act 的静默条目 60120，确保任何手拼路径都无法向客户端泄出白块。
+      if (Number(x.change_type) === 100000
+          && (x.change_value || []).some(v => Math.floor(Number(v) / 1000) === 111)
+          && (Number(x.id) === 20008 || Number(x.id) === 20000)) {
+        x = Object.assign({}, x, {
+          id: 60120,
+          src_id: Number(x.src_id) === 20008 ? 60120 : x.src_id,
+        });
+      }
       if (Number(x.change_type) === 200000
           && Array.isArray(x.tar_servant_ids) && x.tar_servant_ids.length === 1
           && Array.isArray(x.change_value) && x.change_value.length === 1) {
@@ -1395,6 +1424,55 @@ function flattenEffects(effects) {
       }
       out.push(x);
     }
+  }
+  return out;
+}
+
+// 出口结构性守卫（八咫乌 21390 二次 dieRemove 崩溃同族收口）：
+// 客户端主 FightLoop:AfterSkill → initDieInfo 先将本次技能主伤结果中 final_hp <= 0 && hurt > 0 的目标
+// 入列 dieServant，随后在 dieRemoveTrue 前跑 checkFeature(TRIGGER_TIME_AFTER_SKILL, effect_phase%100===4)。
+// 若此时仍有负向 200000（扣血）命中该已死目标，FeatureLoop 会建嵌套 FightLoop 提前 dieRemove + Remove
+// （对象池回收置空 monsterData=nil），主 FightLoop 恢复后再 dieRemove 同一对象即触发
+// `Servant:0: attempt to index field 'monsterData' (a nil value)` 崩溃。
+// 在 settleSkill / checkTalentsAfterSkill 出口一律剔除指向主伤已击杀目标的 AFTER_SKILL 负向 200000。
+function stripDeadTargetAfterSkillDmg(results, effects) {
+  if (!Array.isArray(effects) || effects.length === 0) return effects || [];
+  if (!Array.isArray(results) || results.length === 0) return effects;
+  const deadIds = new Set();
+  for (const r of results) {
+    if (r && r.final_hp != null && Number(r.final_hp) <= 0 && Number(r.hurt) > 0 && r.target != null) {
+      deadIds.add(Number(r.target));
+    }
+  }
+  if (deadIds.size === 0) return effects;
+  const out = [];
+  for (const e of effects) {
+    if (!e) continue;
+    const ep = Number(e.effect_phase) || 0;
+    if ((ep % 100) === 4 && Number(e.change_type) === 200000
+        && Array.isArray(e.tar_servant_ids) && Array.isArray(e.change_value)) {
+      const n = e.tar_servant_ids.length;
+      const keepTars = [];
+      const keepVals = [];
+      let stripped = false;
+      for (let i = 0; i < n; i++) {
+        const tid = Number(e.tar_servant_ids[i]);
+        const val = Number(e.change_value[i < e.change_value.length ? i : 0]) || 0;
+        if (val < 0 && deadIds.has(tid)) {
+          stripped = true;
+          continue;
+        }
+        keepTars.push(e.tar_servant_ids[i]);
+        if (i < e.change_value.length) keepVals.push(e.change_value[i]);
+      }
+      if (!stripped) {
+        out.push(e);
+      } else if (keepTars.length > 0) {
+        out.push(Object.assign({}, e, { tar_servant_ids: keepTars, change_value: keepVals }));
+      }
+      continue;
+    }
+    out.push(e);
   }
   return out;
 }
@@ -1584,8 +1662,8 @@ function isDelaySkill(skillId) {
   return DELAY_SKILL_IDS.has(Number(skillId));
 }
 
-// 拳类技能判定（炎王之拳 10034、崩岩粉碎拳 10060、苍天之拳 10068、涌动之拳 10140、光速之拳 10154、百炼之拳 10174、英雄之拳 10222 等）
-const PUNCH_SKILL_IDS = new Set([10006, 10008, 10024, 10034, 10043, 10057, 10060, 10068, 10078, 10140, 10154, 10174, 10222]);
+// 拳类技能判定（炎王之拳 10034、崩岩粉碎拳 10060、苍天之拳 10068、涌动之拳 10140、光速之拳 10154、百炼之拳 10179、英雄之拳 10222 等）
+const PUNCH_SKILL_IDS = new Set([10006, 10008, 10024, 10034, 10043, 10057, 10060, 10068, 10078, 10140, 10154, 10179, 10222]);
 function isPunchSkill(skillId) {
   const c = skillCfg(skillId);
   return (c && c.name && c.name.includes('拳')) || PUNCH_SKILL_IDS.has(Number(skillId));
@@ -1718,18 +1796,48 @@ function isFourBeasts(type) {
   return [1543031, 1544034, 1541033, 1542032].includes(Number(type));
 }
 
-// 进场专属天赋判定（伊邪那美 20110、盖布 21170、苏摩 23140、睡美人 23220、玉子烧 23120、青龙 23270 等）
+// 宝箱怪（1114013 / 20700 拟态伪装）：真身皮 111401301..04 ↔ 箱子皮 111401401..04（CfgServant.fakerSkin 官方四档）
+function mimicSkinIds(u) {
+  const raw = Number(u && (u.skin || u.skin_id)) || 0;
+  let suffix = 1;
+  if (raw >= 111401301 && raw <= 111401304) suffix = raw % 100;
+  else if (raw >= 111401401 && raw <= 111401404) suffix = raw % 100;
+  else suffix = Math.min(4, Math.max(1, (Number(u && u.star) || 2) - 1));
+  return { trueSkin: 111401300 + suffix, boxSkin: 111401400 + suffix };
+}
+
+// 进场专属天赋判定（伊邪那美 20110、盖布 21170、苏摩 23140、睡美人 23220、玉子烧 23120、青龙 23270、宝箱怪 20700 等）
 function checkEntranceTalents(units, battleState, currentRound) {
   // 进场天赋改能力等级的地方一律走 gainStat 并收进 effects，
   // 由 settleRoundStartTalents 并入回合事件（否则客户端只看到数值变了、没有任何提示）。
   const effects = [];
   (units || []).forEach(u => {
     if (!u || u.hp <= 0) return;
+    // 宝箱怪（20700 拟态伪装）：出场躲进宝箱，走官方 FIGHT_EFF_CHANGE_TYPE_SKIN(300040) 播 P_bx.animation
+    // 并切换至箱子 Spine（S_1114014，skin_id 111401401..04）+ 飘字「宝箱怪躲进了箱子里！」(20702)。
+    if (u.talent === 20700 && u.mimicDisguised !== false && !u.mimicEntranceDone) {
+      u.mimicDisguised = true;
+      u.mimicEntranceDone = true;
+      const { boxSkin } = mimicSkinIds(u);
+      effects.push({
+        trigger_count: 0,
+        atk_servant_id: u.id,
+        src_servant_id: u.id,
+        tar_servant_ids: [u.id],
+        src_type: 1,
+        src_id: 20700,
+        id: 20702, // FightFeature[20702] tips="宝箱怪躲进了箱子里！"
+        effect_phase: 1,
+        change_type: 300040, // FIGHT_EFF_CHANGE_TYPE_SKIN
+        change_value: [boxSkin],
+        remove_round: 0,
+      });
+    }
     // 伊邪那美（20110 神诞生）：自身出场时，己方全体誓灵随机2项能力提升1级
     if (u.talent === 20110 && !u.izanamiTriggered) {
       u.izanamiTriggered = true;
       const allies = (units || []).filter(a => a && a.hp > 0 && a.side === u.side);
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       // 官方 desc 双变体（三百一十三·续补）：「自身出场时，己方全体誓灵随机2项能力提升1级；
       // 替补誓灵出场时，随机3项能力提升1级」——替补入场（enteringRound===当回合）给 3 项。
       const propCount = (u.enteringRound != null && battleState && Number(u.enteringRound) === Number(battleState.round)) ? 3 : 2;
@@ -1742,12 +1850,11 @@ function checkEntranceTalents(units, battleState, currentRound) {
       });
     }
 
-    // 盖布（21170 自然调和）：根据己方场上誓灵属性提升对应的能力等级
-    // 水(1) -> 魔防(104), 火(2) -> 物攻(101), 风(3) -> 速度(105), 土(4) -> 物防(103), 光(5) -> 魔攻(102), 暗(6) -> 暴击(111)
+    // 盖布（21170 自然调和）：根据己方场上誓灵属性提升对应的能力等级（官方 BWIKI 映射，不含 111）
     if (u.talent === 21170 && !u.gebHarmonized) {
       u.gebHarmonized = true;
       const teammates = (units || []).filter(a => a && a.hp > 0 && a.side === u.side && a.id !== u.id);
-      const natToProp = { 1: 104, 2: 101, 3: 105, 4: 103, 5: 102, 6: 111 };
+      const natToProp = HARMONIZE_NAT_TO_PROP;
       u.statLevels = u.statLevels || {};
       teammates.forEach(tm => {
         const nat = natureOf(tm.type);
@@ -1809,7 +1916,7 @@ function checkEntranceTalents(units, battleState, currentRound) {
     // 玉子烧（23120 软绵回忆）：战斗开始时相应角色随机两项能力提升1级
     if (u.talent === 23120 && !u.tamagoyakiEntranceDone) {
       u.tamagoyakiEntranceDone = true;
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const idx1 = Math.floor(Math.random() * props.length);
       const p1 = props[idx1];
       const remainingProps = props.filter((_, idx) => idx !== idx1);
@@ -1823,11 +1930,11 @@ function checkEntranceTalents(units, battleState, currentRound) {
         // =========================================================================
     // SR 阶段一（Phase 1）进场天赋
     // =========================================================================
-    // 阿努比斯（20940 自然调和）：根据己方场上誓灵属性提升对应的能力等级
+    // 阿努比斯（20940 自然调和）：根据己方场上誓灵属性提升对应的能力等级（官方 BWIKI 映射，不含 111）
     if (u.talent === 20940 && !u.anubisHarmonized) {
       u.anubisHarmonized = true;
       const teammates = (units || []).filter(a => a && a.hp > 0 && a.side === u.side && a.id !== u.id);
-      const natToProp = { 1: 104, 2: 101, 3: 105, 4: 103, 5: 102, 6: 111 };
+      const natToProp = HARMONIZE_NAT_TO_PROP;
       u.statLevels = u.statLevels || {};
       teammates.forEach(tm => {
         const nat = natureOf(tm.type);
@@ -2031,7 +2138,7 @@ function checkEntranceTalents(units, battleState, currentRound) {
     if (u.talent === 20810 && !u.nymphHarmonized) {
       u.nymphHarmonized = true;
       const teammates = (units || []).filter(a => a && a.hp > 0 && a.side === u.side && a.id !== u.id);
-      const natToProp = { 1: 104, 2: 101, 3: 105, 4: 103, 5: 102, 6: 111 };
+      const natToProp = HARMONIZE_NAT_TO_PROP;
       u.statLevels = u.statLevels || {};
       teammates.forEach(tm => {
         const nat = natureOf(tm.type);
@@ -2045,7 +2152,7 @@ function checkEntranceTalents(units, battleState, currentRound) {
     if (u.talent === 21160 && !u.harmonize21160) {
       u.harmonize21160 = true;
       const mates = (units || []).filter(a => a && a.hp > 0 && a.side === u.side && a.id !== u.id);
-      const natToProp = { 1: 104, 2: 101, 3: 105, 4: 103, 5: 102, 6: 111 };
+      const natToProp = HARMONIZE_NAT_TO_PROP;
       u.statLevels = u.statLevels || {};
       mates.forEach(tm => {
         const prop = natToProp[natureOf(tm.type)];
@@ -2163,6 +2270,7 @@ function initUnitBattleState(unit) {
   unit.petrified = unit.petrified || false;
   unit.petrifyRounds = unit.petrifyRounds || 0;
   if (unit.crawling === undefined) unit.crawling = (unit.talent === 21900);
+  if (unit.talent === 20700 && unit.mimicDisguised === undefined) unit.mimicDisguised = true;
 
   // 第四阶段：核心战斗状态初始化
   unit.machaTargetId = unit.machaTargetId || null;
@@ -2215,9 +2323,12 @@ function initUnitBattleState(unit) {
  */
 function resetUnitForNextWave(unit) {
   if (!unit) return;
-  unit.statLevels = { 101: 0, 102: 0, 103: 0, 104: 0, 105: 0, 111: 0, 113: 0, 115: 0 };
+  // 保留圣器赋予的常驻暴击等级（斩首剑族/童子切安纲/狂气之枪/小熊外套），仅清除上一波临时暴击增益
+  const baseCritLv = Math.max(-6, Math.min(6, Number(unit.critLv) || 0));
+  unit.statLevels = { 101: 0, 102: 0, 103: 0, 104: 0, 105: 0, 111: baseCritLv, 113: 0, 115: 0 };
   unit.phy_atk_lv = unit.mag_atk_lv = unit.phy_def_lv = unit.mag_def_lv = 0;
-  unit.speed_lv = unit.crit_hit_lv = unit.hit_rate_lv = unit.dodge_rate_lv = 0;
+  unit.speed_lv = unit.hit_rate_lv = unit.dodge_rate_lv = 0;
+  unit.crit_hit_lv = baseCritLv;
   unit.buffs = {};
   // 仅清除回合制技能赋予的暴击免疫，不覆盖圣器带来的永久 immuneCrit
   if ((unit.immuneCritRounds || 0) > 0 || unit.holyBless) unit.immuneCrit = false;
@@ -2259,6 +2370,15 @@ function resetUnitForNextWave(unit) {
   unit.demeterCurrDmg = 0;
   unit.osirisNextDmg = 0;
   unit.osirisCurrDmg = 0;
+  // 宝箱怪（20700 拟态伪装）：多波转场若箱子未破，清 mimicEntranceDone 让新波首包补同步箱子皮
+  if (unit.talent === 20700 && unit.mimicDisguised) unit.mimicEntranceDone = false;
+  // 人狼化形（10193）：多波转场客户端按初始 skin_id 重建誓灵，服务端同步复原初始姿态/属性/天赋
+  if (unit.werewolfForm != null) {
+    if (unit.werewolfOrigTalent != null) unit.talent = unit.werewolfOrigTalent;
+    if (unit.werewolfOrigNature != null) unit.nature = unit.werewolfOrigNature;
+    unit.werewolfForm = null;
+  }
+  unit.werewolfAllSame = false;
   unit.friggaNextBonus = 0;
   unit.xuanwuNextBonus = 0;
   unit.fubukiDmgBoost = 0;
@@ -3370,7 +3490,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
   if (actor && skillRule && skillRule.selfDropPositiveForDmg && Number(cfg.power) > 0) {
     const sd = skillRule.selfDropPositiveForDmg;
     let dropped = 0;
-    for (const p of [101, 102, 103, 104, 105, 111, 113, 115]) {
+    for (const p of STANDARD_STAT_PROPS) {
       if (dropped >= sd.maxDrop) break;
       const lv = (actor.statLevels && actor.statLevels[p]) || 0;
       if (lv > 0) {
@@ -3722,7 +3842,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       let posStages = 0;
       (allUnits || []).forEach(u => {
         if (u && u.hp > 0 && u.side === actor.side && u.statLevels) {
-          [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+          STANDARD_STAT_PROPS.forEach(p => {
             const lv = u.statLevels[p] || 0;
             if (lv > 0) posStages += lv;
           });
@@ -3801,7 +3921,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       if (targets.indexOf(t) === actor.syaroPick) {
         actor.statLevels = actor.statLevels || {};
         t.statLevels = t.statLevels || {};
-        [101, 102, 103, 104, 105, 111, 113, 115].forEach(prop => {
+        STANDARD_STAT_PROPS.forEach(prop => {
           const aLv = actor.statLevels[prop] || 0;
           const tLv = t.statLevels[prop] || 0;
           if (aLv < tLv) {
@@ -3955,9 +4075,10 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     const hasSlimeAdaptBonus = (actor.talent === 20490); // 史莱喵（20490 万能适配者）
     // 天之甘露（10412）"拥有暗系加成"：暗系誓灵（苏摩）使用时视作同属性技能（CfgSkillDetail fightDesc）
     const hasDarkSameBonus = !!(skillRule && skillRule.darkSameBonus && actor.nature === 6);
-    // 元素融合（10173）：使用后自身所有攻击技能都拥有本属性修正（批次H1）
+    // 元素融合（10173）/ 人狼化形（10193）：使用后自身所有攻击技能都拥有本属性修正
     const fusionSame = !!(actor.fusionActive && Number(cfg.power) > 0 && cfg.type !== 3);
-    const same = (cfg.nature === actor.nature || hasLightSameBonus || hasNyarlathotepSameBonus || hasSnowWhiteSameBonus || hasNuadaSameBonus || hasChironSameBonus || hasRaguelLightBonus || hasSlimeAdaptBonus || hasDarkSameBonus || fusionSame) ? 1.5 : 1;
+    const werewolfSame = !!(actor.werewolfAllSame && Number(cfg.power) > 0 && cfg.type !== 3);
+    const same = (cfg.nature === actor.nature || hasLightSameBonus || hasNyarlathotepSameBonus || hasSnowWhiteSameBonus || hasNuadaSameBonus || hasChironSameBonus || hasRaguelLightBonus || hasSlimeAdaptBonus || hasDarkSameBonus || fusionSame || werewolfSame) ? 1.5 : 1;
     // 元素唤醒（CfgElement.mergeSkillInfo）：本属性攻击技能的本属性修正 **变为** 175%~200%
     // （不是再乘 1.5 —— 客户端文案"本属性攻击修正变为{1}%"）。由 map_fight 在单位上挂
     // element={lv,servantType,rounds,...}，rounds>0 表示唤醒生效中。
@@ -4459,7 +4580,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
         let allyPosStages = 0;
         (allUnits || []).forEach(u => {
           if (u && u.hp > 0 && u.side === actor.side && u.statLevels) {
-            [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+            STANDARD_STAT_PROPS.forEach(p => {
               if ((u.statLevels[p] || 0) > 0) allyPosStages += u.statLevels[p];
             });
           }
@@ -4561,15 +4682,8 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       }
     }
 
-    // 41. 赫拉（22390 天后威严）：附加天赋持有者原始魔攻与敌方当前魔攻之差值的伤害
-    let heraTrueDmg = 0;
-    if (actor.talent === 22390) {
-      const heraBaseMatk = actor.attrs ? actor.attrs.mag_atk : (actor.mag_atk || 0);
-      const tMatk = (t.attrs ? t.attrs.mag_atk : (t.mag_atk || 0)) * attrLvMul((t.statLevels && t.statLevels[102]) || 0);
-      if (heraBaseMatk > tMatk) {
-        heraTrueDmg = Math.floor(heraBaseMatk - tMatk);
-      }
-    }
+    // 41. 赫拉（22390 天后威严）：魔攻差真实追伤已迁至主伤害落账后，走 FightFeature[223901] (act=20661) 独立 200000 通道
+    // （避免混入 hurt 被 20480/22570/22770 二次缩放，并恢复官方天赋横幅、特效与二段伤害跳字）
 
     // Phase 6 UR 专属增伤与减免乘区：
     // 42. 冰雪女皇（23260 镜中迷局）：目标速度低于自身时提升速度差比例伤害（上限60%）
@@ -4610,7 +4724,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       actor.walletConsumedThisCast = wLayers;
       pushStackBuffEffect(wakeEffects, { buffId: 22810, stacks: 0, tarId: actor.id, srcId: 22810, srcServantId: actor.id, atkId: actor.id, phase });
       meaMul = 1.0 + (wLayers * 0.20);
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       for (let i = 0; i < wLayers; i++) {
         const p = props[Math.floor(rnd() * props.length)];
         gainStat(actor, p, 1, { effects: wakeEffects, srcId: 22810, phase });
@@ -5330,31 +5444,61 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       * xiaozhouMul * ziMul * chouMul * shenMul * youMul * xuMul * aquariusMul * electricTwinsMul
       * itaquaMul * makaraMul * asuraMul * forsetiVulnMul
       * (1 - Math.min(0.9, mit + talentMit + origamiDefMit + aliceSleepMit + chitoMit + cxaoghaDefMit + athenaMit + lughDefMit + suserihimeMit + haemosuMit + nianMit + yamaMit + lotusMit + friggaMit + hwanungMit + arthurMit + chinoAllyMit + chinoSelfMit + sagittariusDefMit + belphegorMit + leizuMit + baldrMit + nakizawaSelfMit + nakizawaTeamMit + seleneMit + chenFireMit + capricornMit + piscesMit + geminiMit + leoMit + dhrtarastraMit + itaquaAoeMit + makaraMit + irisMit)) * (1 - awk) * relicTakenMul;
-    hurt = Math.max(1, Math.round(hurt + extraShieldDmg + heraTrueDmg));
+    hurt = Math.max(1, Math.round(hurt + extraShieldDmg));
 
     // —— 批次A天赋模板族（二百五十一）——
     // 属性吸收族（20060光/20080暗/20190水/20310土/20360风/20900热能）：受到对应属性技能攻击时
     // 「不会受到伤害，回复最大HP的25%」；浴火（20430）：不受伤且魔攻+1（无回复段）。
     // 全吸收=伤害归零 ⇒ 必须在受创反应链（hurt>0 守卫）之前置零，护盾/击杀/反馈全不触发。
+    // 回复落账延后到 results.push 之后走官方 FightFeature[20062..20902] (act=20015, tips="#src回复了生命")，
+    // 消除此前在 preLandHp 前直加 t.hp 又发 200000 导致的客户端双倍回血脱钩。
+    const ABSORB_HEAL_FEATURE = { 20060: 20062, 20080: 20082, 20190: 20192, 20310: 20312, 20360: 20362, 20900: 20902 };
     const absorbNature = ABSORB_TALENT_NATURE[t.talent];
+    let pendingAbsorbHeal = 0;
+    let pendingThumbelinaHeal = 0;
+    let pendingUbboHeal = 0;
     if (absorbNature != null && Number(cfg.nature) === absorbNature && hurt > 0) {
       hurt = 0;
-      wakeEffects.push({ // 天赋横幅（change_type 0 只出名称提示）
-        trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
-        src_type: 1, src_id: t.talent, id: t.talent, effect_phase: phase,
-        change_type: 0, change_value: [], remove_round: 0,
-      });
       if (t.talent === 20430) {
-        gainStat(t, 102, 1, { effects: wakeEffects, srcId: 20430, atkId: actor.id, srcServantId: t.id, phase });
-      } else {
-        const heal = Math.max(1, Math.floor((t.maxHp || (t.attrs && t.attrs.hp) || t.hp) * 0.25));
-        t.hp = Math.min(t.maxHp, t.hp + heal);
-        wakeEffects.push({ // change_type 200000 正值=治疗（客户端 FeatureLoop 取负显示）
+        wakeEffects.push({
           trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
           src_type: 1, src_id: t.talent, id: t.talent, effect_phase: phase,
-          change_type: 200000, change_value: [heal], remove_round: 0,
+          change_type: 0, change_value: [], remove_round: 0,
         });
+        gainStat(t, 102, 1, { effects: wakeEffects, srcId: 20430, atkId: actor.id, srcServantId: t.id, phase });
+      } else {
+        const rawHeal = Math.max(1, Math.floor((t.maxHp || (t.attrs && t.attrs.hp) || t.hp) * 0.25 * healReceivedMul(t, allUnits)));
+        pendingAbsorbHeal = Math.min(Math.max(0, (t.maxHp || t.hp) - t.hp), rawHeal);
+        if (pendingAbsorbHeal <= 0) {
+          // 已满血：仍播吸收横幅（零血量变化，不发多余 200000）
+          wakeEffects.push({
+            trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
+            src_type: 1, src_id: t.talent, id: t.talent, effect_phase: phase,
+            change_type: 0, change_value: [], remove_round: 0,
+          });
+        }
       }
+    }
+    // 宝箱怪（20700 拟态伪装）：藏匿于宝箱之中伪装自己，受到一次直接伤害后免除本次伤害并破箱显现真身
+    // 位于护盾与受创反应之前：免伤不扣盾、不触发受创反击；间接伤害（烧伤/中毒/天气等）与无伤辅助技不走此处不破箱；
+    // 破箱时目标存活（hurt=0），安全下发 FIGHT_EFF_CHANGE_TYPE_SKIN(300040) 播 P_bx.animation + 切回真身 S_1114013。
+    if (t.talent === 20700 && t.mimicDisguised && hurt > 0) {
+      t.mimicDisguised = false;
+      hurt = 0;
+      const { trueSkin } = mimicSkinIds(t);
+      wakeEffects.push({
+        trigger_count: 0,
+        atk_servant_id: actor.id,
+        src_servant_id: t.id,
+        tar_servant_ids: [t.id],
+        src_type: 1,
+        src_id: 20700,
+        id: 20701, // FightFeature[20701] tips="宝箱怪的箱子被破坏了！"
+        effect_phase: phase,
+        change_type: 300040, // FIGHT_EFF_CHANGE_TYPE_SKIN
+        change_value: [trueSkin],
+        remove_round: 0,
+      });
     }
     // 秘密弱点（20480）：受到水、风属性技能伤害减半，受到火属性技能伤害翻倍
     if (t.talent === 20480 && hurt > 0) {
@@ -5372,25 +5516,13 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     }
 
     // 拇指姑娘（22770 万花）：受创消耗1颗生命之种降低40%伤害并恢复15%生命
+    // 减伤与种子层数同步留在伤前；15% 回血延后到 results.push + t.hp 落账后（仅 t.hp > 0 时推正值 +realHeal），
+    // 消除原实现 preLandHp 前直改 t.hp 且反号下发 [-heal] 导致的致死二次 dieRemove 崩溃与存活双端扣反。
     if ((t.lifeSeeds || 0) > 0 && hurt > 0) {
       t.lifeSeeds--;
       hurt = Math.max(1, Math.round(hurt * 0.60));
-      const heal = Math.max(1, Math.floor(t.maxHp * 0.15));
-      t.hp = Math.min(t.maxHp, t.hp + heal);
-      wakeEffects.push({
-        trigger_count: 0,
-        atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-        src_servant_id: t.id,
-        tar_servant_ids: [t.id],
-        src_type: 1,
-        src_id: 22770,
-        id: 22770,
-        effect_phase: phase,
-        change_type: 200000,
-        change_value: [-heal],
-        remove_round: 0,
-      });
-      // 三百一十三：种子层数同步（60120 showName=0 静默——回血横幅已由上一条 22770 播放）；
+      pendingThumbelinaHeal = Math.max(1, Math.floor((t.maxHp || (t.attrs && t.attrs.hp) || t.hp) * 0.15));
+      // 三百一十三：种子层数同步（60120 showName=0 静默——回血横幅由落账后 22770 播放）；
       // 归零走 300020 摘图标（客户端不自治过期）
       wakeEffects.push({
         trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
@@ -5409,20 +5541,24 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       if (!t.suryaReflectedThisRound) {
         t.suryaReflectedThisRound = true;
         const reflect = Math.max(1, Math.round(hurt * 0.50));
+        const beforeActor = actor.hp;
         actor.hp = Math.max(1, actor.hp - reflect);
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-          src_servant_id: t.id,
-          tar_servant_ids: [actor.id],
-          src_type: 1,
-          src_id: 23180,
-          id: 23180,
-          effect_phase: phase,
-          change_type: 200000,
-          change_value: [-reflect],
-          remove_round: 0,
-        });
+        const realReflect = beforeActor - actor.hp;
+        if (realReflect > 0) {
+          wakeEffects.push({
+            trigger_count: 0,
+            atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
+            src_servant_id: t.id,
+            tar_servant_ids: [actor.id],
+            src_type: 1,
+            src_id: 23180,
+            id: 23180,
+            effect_phase: phase,
+            change_type: 200000,
+            change_value: [-realReflect],
+            remove_round: 0,
+          });
+        }
       }
     }
 
@@ -5489,7 +5625,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
           if (tm.hp < tmHpBefore) {
             wakeEffects.push({
               trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [tm.id],
-              src_type: 1, src_id: 23250, id: 23250, effect_phase: phase,
+              src_type: 1, src_id: 23250, id: 232500, effect_phase: phase, // FightFeature[232500] act=20656
               change_type: 200000, change_value: [-(tmHpBefore - tm.hp)], remove_round: 0,
             });
           }
@@ -5531,7 +5667,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       hurt -= shieldHurt;
       // 玉子烧（23120 软绵回忆）：失去护盾时随机提升2项能力等级1级
       if (oldShield > 0 && t.shield <= 0 && t.talent === 23120) {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const idx1 = Math.floor(rnd() * props.length);
         const p1 = props[idx1];
         const remainingProps = props.filter((_, idx) => idx !== idx1);
@@ -5578,7 +5714,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     if (after <= 0 && t.talent === 22650 && !t.galahadRevived) {
       t.galahadRevived = true;
       after = Math.max(1, Math.round(t.maxHp * 0.60));
-        [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+        STANDARD_STAT_PROPS.forEach(p => {
           const oldLv = (t.statLevels && t.statLevels[p]) || 0;
           if (oldLv < 2) {
             gainStat(t, p, 2 - oldLv, { effects: wakeEffects, srcId: 22650, atkId: t.id, srcServantId: t.id, phase });
@@ -5770,44 +5906,31 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // =========================================================================
     // SR 阶段三（Phase 3）受创与技能后触发
     // =========================================================================
-    // 52. 八咫乌（21390 日轮的神使）：火/光技能命中后追加最大生命6%伤害（烈日下12%）
-    if (actor.talent === 21390 && hurt > 0 && (cfg.nature === 2 || cfg.nature === 5)) {
-      const ratio = (curWeather === WEATHER_IDS.SUN) ? 0.12 : 0.06;
-      const extra = Math.max(1, Math.round(t.maxHp * ratio));
-      t.hp = Math.max(1, t.hp - extra);
-      wakeEffects.push({
-        trigger_count: 0,
-        atk_servant_id: actor.id,
-        src_servant_id: actor.id,
-        tar_servant_ids: [t.id],
-        src_type: 1,
-        src_id: 21390,
-        id: 21391, // FightFeature[21391] act=20500
-        effect_phase: phase,
-        change_type: 200000,
-        change_value: [-extra],
-        remove_round: 0,
-      });
-    }
+    // 52. 八咫乌（21390 日轮的神使）已迁至主伤害落账后（紧跟赫拉 223901，守卫 t.hp > 0、允许致死），
+    //     避免主伤已击杀目标时再发 21391 负 200000 触发客户端二次 dieRemove 崩溃。
 
     // 53. 酒吞童子（21400 大江山之鬼）：受击时敌方受到此次伤害30%反击（夜幕60%）
     if (t.talent === 21400 && t.shutenRage && hurt > 0 && actor.hp > 0) {
       const ratio = (curWeather === WEATHER_IDS.NIGHT) ? 0.60 : 0.30;
       const ret = Math.max(1, Math.round(hurt * ratio));
+      const beforeActor = actor.hp;
       actor.hp = Math.max(1, actor.hp - ret);
-      wakeEffects.push({
-        trigger_count: 0,
-        atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-        src_servant_id: t.id,
-        tar_servant_ids: [actor.id],
-        src_type: 1,
-        src_id: 21400,
-        id: 21401, // FightFeature[21401] act=20501
-        effect_phase: phase,
-        change_type: 200000,
-        change_value: [-ret],
-        remove_round: 0,
-      });
+      const realRet = beforeActor - actor.hp;
+      if (realRet > 0) {
+        wakeEffects.push({
+          trigger_count: 0,
+          atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
+          src_servant_id: t.id,
+          tar_servant_ids: [actor.id],
+          src_type: 1,
+          src_id: 21400,
+          id: 21401, // FightFeature[21401] act=20501
+          effect_phase: phase,
+          change_type: 200000,
+          change_value: [-realRet],
+          remove_round: 0,
+        });
+      }
     }
 
     // 45. 玉藻前（20650 杀生石）：被攻击时50%概率使攻击者被感染
@@ -5877,31 +6000,11 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     }
 
     // 68. 鲛人（21810 泣珠）：受到攻击伤害时己方全队暴击等级+1
+    // 走 gainStat 统一出口（钳制/免疫/反转统一）；featureId 保持表内无 act 的 21810（弹「泣珠」横幅、不触发 attr_code_111 白块）
     if (t.talent === 21810 && hurt > 0) {
       (allUnits || []).forEach(a => {
         if (a && a.hp > 0 && a.side === t.side) {
-          a.statLevels = a.statLevels || {};
-          const oldLv = a.statLevels[111] || 0;
-          const newLv = Math.min(6, oldLv + 1);
-          const delta = newLv - oldLv;
-          a.statLevels[111] = newLv;
-          const an = PROP_ATTR_NAMES[111];
-          if (an) a[an] = newLv;
-          if (delta > 0) {
-            wakeEffects.push({
-              trigger_count: 0,
-              atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-              src_servant_id: t.id,
-              tar_servant_ids: [a.id],
-              src_type: 1,
-              src_id: 21810,
-              id: 21810,
-              effect_phase: phase,
-              change_type: 100000,
-              change_value: [encodeAttrVal(111, delta, newLv)],
-              remove_round: 0,
-            });
-          }
+          gainStat(a, 111, 1, { effects: wakeEffects, srcId: 21810, featureId: 21810, atkId: actor.id, srcServantId: t.id, phase });
         }
       });
     }
@@ -5917,7 +6020,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
         tar_servant_ids: [t.id],
         src_type: 1,
         src_id: 22560,
-        id: 22560,
+        id: 225601, // FightFeature[225601] act=20505
         effect_phase: phase,
         // 2026-10-27：护盾必须走 200001（200000 正值客户端当回血播、盾不可见）
         change_type: 200001,
@@ -6030,24 +6133,28 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // SR 阶段五（Phase 5）受创后阵营生态反应
     // =========================================================================
     // 87. 摩羯座（21040 卑微的献身）：其余友方受单体伤害时，摩羯座承担20%伤害
-    if (isSingleFoe) {
+    if (isSingleFoe && hurt > 0) {
       const capricorns = (allUnits || []).filter(x => x && x.hp > 0 && x.side === t.side && x.id !== t.id && x.talent === 21040);
       capricorns.forEach(cap => {
         const share = Math.max(1, Math.round(hurt * 0.20));
+        const beforeCap = cap.hp;
         cap.hp = Math.max(1, cap.hp - share);
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id,
-          src_servant_id: cap.id,
-          tar_servant_ids: [cap.id],
-          src_type: 1,
-          src_id: 21040,
-          id: 210401, // FightFeature[210401] act=20658
-          effect_phase: phase,
-          change_type: 200000,
-          change_value: [-share],
-          remove_round: 0,
-        });
+        const realShare = beforeCap - cap.hp;
+        if (realShare > 0) {
+          wakeEffects.push({
+            trigger_count: 0,
+            atk_servant_id: actor.id,
+            src_servant_id: cap.id,
+            tar_servant_ids: [cap.id],
+            src_type: 1,
+            src_id: 21040,
+            id: 210401, // FightFeature[210401] act=20658
+            effect_phase: phase,
+            change_type: 200000,
+            change_value: [-realShare],
+            remove_round: 0,
+          });
+        }
       });
     }
 
@@ -6056,9 +6163,9 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       t.geminiMitStacks = 0;
     }
 
-    // 98. 史蒂芬妮（21850 智慧磨炼）：受击时根据敌方誓灵属性提升对应2级能力等级
+    // 98. 史蒂芬妮（21850 智慧磨炼）：受击时根据敌方誓灵属性提升对应2级能力等级（官方 BWIKI 映射，不含 111）
     if (t.talent === 21850 && hurt > 0) {
-      const natToProp = { 1: 104, 2: 101, 3: 105, 4: 103, 5: 102, 6: 111 };
+      const natToProp = WISDOM_TEMPER_NAT_TO_PROP;
       const prop = natToProp[actor.nature];
       if (prop) {
         gainStat(t, prop, 2, { effects: wakeEffects, srcId: 21850, atkId: actor.id, srcServantId: t.id, phase });
@@ -6124,38 +6231,26 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // SR 阶段六（Phase 6）受创后终局反制
     // =========================================================================
     // 109. 乌波萨斯拉（21880 无源之源）：受到物理攻击时吸收敌方当前20%生命值
+    // 抽血按实际扣减 realDrain 推送给攻击者（避免 Math.max(1) 截断与 [-drain] 失配导致客户端幽灵击杀），
+    // 回血延后到 results.push + t.hp 落账后（守卫 t.hp > 0，既不奶死人也不在满血受击时漏奶）。
     if (t.talent === 21880 && hurt > 0 && cfg.type === 1 && actor.hp > 0) {
       const drain = Math.max(1, Math.round(actor.hp * 0.20));
-      const healed = Math.min(drain, t.maxHp - t.hp);
+      const beforeActor = actor.hp;
       actor.hp = Math.max(1, actor.hp - drain);
-      if (healed > 0) t.hp += healed;
-      // 两条 effect 各有自己的目标：抽血给攻击者(-)，回血给持有者(+)。**不能合成一条多值**
-      //（客户端按目标下标取值，第二条会被丢弃；而拆分器会把回血错挂到攻击者身上）。
-      wakeEffects.push({
-        trigger_count: 0,
-        atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-        src_servant_id: t.id,
-        tar_servant_ids: [actor.id],
-        src_type: 1,
-        src_id: 21880,
-        id: 21880,
-        effect_phase: phase,
-        change_type: 200000,
-        change_value: [-drain],
-        remove_round: 0,
-      });
-      if (healed > 0) {
+      const realDrain = beforeActor - actor.hp;
+      if (realDrain > 0) {
+        pendingUbboHeal = realDrain;
         wakeEffects.push({
           trigger_count: 0,
           atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
           src_servant_id: t.id,
-          tar_servant_ids: [t.id],
+          tar_servant_ids: [actor.id],
           src_type: 1,
           src_id: 21880,
           id: 21880,
           effect_phase: phase,
           change_type: 200000,
-          change_value: [healed],
+          change_value: [-realDrain],
           remove_round: 0,
         });
       }
@@ -6278,25 +6373,8 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       }
     }
 
-    // 123. 迦楼罗（22730 琉璃心）：攻击中毒目标附加自身速度25%数值的伤害
-    if (actor.talent === 22730 && hurt > 0 && t.buffs && t.buffs[BUFF_IDS.POISON]) {
-      const spd = (actor.attrs && actor.attrs.speed) || 100;
-      const extra = Math.max(1, Math.round(spd * 0.25));
-      t.hp = Math.max(1, t.hp - extra);
-      wakeEffects.push({
-        trigger_count: 0,
-        atk_servant_id: actor.id,
-        src_servant_id: actor.id,
-        tar_servant_ids: [t.id],
-        src_type: 1,
-        src_id: 22730,
-        id: 22730,
-        effect_phase: phase,
-        change_type: 200000,
-        change_value: [-extra],
-        remove_round: 0,
-      });
-    }
+    // 123. 迦楼罗（22730 琉璃心）已迁至主伤害落账后（紧跟八咫乌 21390，守卫 t.hp > 0、允许致死），
+    //      避免主伤已击杀目标时再发负 200000 触发客户端二次 dieRemove 崩溃。
 
     // 129. 加雷斯（23030 四色传说）：成功使用攻击技能造成伤害后随机夺取1项能力等级
     // 原实现只 push 了「目标 -1」，自己那半（+1）没有任何事件 —— 玩家只看得到敌人掉等级。
@@ -6339,7 +6417,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       (allUnits || []).forEach(ally => {
         if (ally && ally.hp > 0 && ally.side === t.side) {
             if (ally.talent === 22140) {
-              [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+              STANDARD_STAT_PROPS.forEach(p => {
                 gainStat(ally, p, 2, { effects: wakeEffects, srcId: 22140, atkId: ally.id, srcServantId: ally.id, phase });
               });
               ally.valiRevengeAgainst = actor.id;
@@ -6357,7 +6435,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
           // 注意 jadeRabbitElixir 保持 true（原语义：一场一颗，jadeRabbitUsed 防再耗；
           // 置 false 会让上方授予循环下回合重新授予+重复推图标）
           revivedHp = Math.max(1, Math.round(t.maxHp * 0.35));
-            [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+            STANDARD_STAT_PROPS.forEach(p => {
               gainStat(t, p, 1, { effects: wakeEffects, srcId: 22950, atkId: t.id, srcServantId: t.id, phase });
             });
           wakeEffects.push({
@@ -6460,7 +6538,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       // 不朽之灵（20990 巴）：场上其他誓灵被击倒后，将其所有正向能力变化转移至自身
       (allUnits || []).forEach(l => {
         if (l && l.hp > 0 && l.talent === 20990 && l.id !== t.id) {
-          const props = [101, 102, 103, 104, 105, 111, 113, 115];
+          const props = STANDARD_STAT_PROPS;
           let transferred = false;
           props.forEach(pp => {
             const lv = (t.statLevels && t.statLevels[pp]) || 0;
@@ -6486,7 +6564,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
         const heirs = (allUnits || []).filter(a => a && a.hp > 0 && a.side === t.side && a.id !== t.id);
         if (heirs.length > 0) {
           const heir = heirs[Math.floor(Math.random() * heirs.length)];
-          const props = [101, 102, 103, 104, 105, 111, 113, 115];
+          const props = STANDARD_STAT_PROPS;
           props.forEach(pp => {
             const lv = (t.statLevels && t.statLevels[pp]) || 0;
             if (lv > 0) {
@@ -6511,18 +6589,21 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
           }
         });
       }
-      if (t.talent === 22380) {
+      if (t.talent === 22380 && !(revivedHp > 0)) {
         const atlasFoes = (allUnits || []).filter(u => u && u.hp > 0 && u.side !== t.side);
         if (atlasFoes.length > 0) {
-          const splash = Math.max(1, Math.floor(t.maxHp / atlasFoes.length));
+          const splash = Math.max(1, Math.floor((t.maxHp || (t.attrs && t.attrs.hp) || 1) / atlasFoes.length));
           atlasFoes.forEach(f => {
             const beforeHp = f.hp;
-            f.hp = Math.max(1, f.hp - splash);
+            f.hp = Math.max(0, f.hp - splash);
             const real = beforeHp - f.hp;
-            if (real > 0) results.push({
-              target: f.id, hurt: real, final_hp: f.hp,
-              shield_hurt: 0, final_shield: Math.max(0, f.shield || 0), extra: 0,
-            });
+            if (real > 0) {
+              wakeEffects.push({
+                trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [f.id],
+                src_type: 1, src_id: 22380, id: 223801, effect_phase: phase, // FightFeature[223801] act=20661
+                change_type: 200000, change_value: [-real], remove_round: 0,
+              });
+            }
           });
         }
       }
@@ -6895,24 +6976,28 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
         && (hurt > 0 || shieldHurt > 0) && actor.hp > 0) {
       actor.aquaSwordFired = true;
       const selfCost = Math.max(1, Math.round(actor.maxHp * 0.15));
+      const beforeActor = actor.hp;
       actor.hp = Math.max(1, actor.hp - selfCost);
+      const realSelfCost = beforeActor - actor.hp;
       const livingAllies = (allUnits || []).filter(u => u && u.hp > 0 && u.side === actor.side);
       livingAllies.forEach(ally => {
         gainStat(ally, 102, 1, { effects: wakeEffects, srcId: 21960, atkId: actor.id, srcServantId: ally.id, phase });
       });
-      wakeEffects.push({
-        trigger_count: 0,
-        atk_servant_id: actor.id,
-        src_servant_id: actor.id,
-        tar_servant_ids: [actor.id],
-        src_type: 1,
-        src_id: 21960,
-        id: 21961, // FightFeature[21961] act=20655
-        effect_phase: phase,
-        change_type: 200000,
-        change_value: [-selfCost],
-        remove_round: 0,
-      });
+      if (realSelfCost > 0) {
+        wakeEffects.push({
+          trigger_count: 0,
+          atk_servant_id: actor.id,
+          src_servant_id: actor.id,
+          tar_servant_ids: [actor.id],
+          src_type: 1,
+          src_id: 21960,
+          id: 21961, // FightFeature[21961] act=20655
+          effect_phase: phase,
+          change_type: 200000,
+          change_value: [-realSelfCost],
+          remove_round: 0,
+        });
+      }
     }
 
     // 百鬼绫目（21970 久远之灵）：暴击时回复自身10%生命值
@@ -6938,7 +7023,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
 
     // 紫咲诗音（21980 福运之灵）：受到暴击时随机提升3项属性1级
     if (t.talent === 21980 && crit && t.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const shuffled = props.slice().sort(() => rnd() - 0.5);
       const picked = shuffled.slice(0, 3);
       const changes = [];
@@ -7017,7 +7102,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
 
     // 克苏鲁（21890 拉莱耶之主）：对敌方造成伤害时，若持有者某项能力等级高于敌方，则清除敌方该项能力等级
     if (actor.talent === 21890 && actor.side !== t.side && (hurt > 0 || shieldHurt > 0) && t && t.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const clearedChanges = [];
       props.forEach(p => {
         const actorLv = (actor.statLevels && actor.statLevels[p]) || 0;
@@ -7060,7 +7145,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
 
     // 茉莉安（20550 复仇之魂）：受到伤害使攻击者随机1项属性下降2级
     if (t.talent === 20550 && (hurt > 0 || shieldHurt > 0) && actor && actor.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
       actor.statLevels = actor.statLevels || {};
       const oldLv = actor.statLevels[p] || 0;
@@ -7103,7 +7188,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
 
     // 波塞冬（20590 海渊的叛逆者）：受到攻击伤害时，随机1项能力提升2级
     if (t.talent === 20590 && (hurt > 0 || shieldHurt > 0) && t.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
       t.statLevels = t.statLevels || {};
       const oldLv = t.statLevels[p] || 0;
@@ -7172,7 +7257,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
           change_type: 200000, change_value: [healAmt], remove_round: 0,
         });
       }
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor((typeof rng === 'function' ? rng() : Math.random()) * props.length)];
       gainStat(actor, p, 1, { effects: wakeEffects, srcId: 22260, atkId: actor.id, srcServantId: actor.id, phase });
     }
@@ -7215,21 +7300,21 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       }
     }
 
-    // 拉（20920 光耀衍射）：单体攻击对另一名敌方造成50%伤害
+    // 拉（20920 光耀衍射）：单体攻击对另一名敌方造成50%伤害（FightFeature[20921] act=20655 单通道）
     if (actor.talent === 20920 && targets.length === 1 && (hurt > 0 || shieldHurt > 0)) {
       const otherFoes = (allUnits || []).filter(u => u && u.hp > 0 && u.side !== actor.side && u.id !== t.id);
       if (otherFoes.length > 0) {
         const splashTar = otherFoes[Math.floor(rnd() * otherFoes.length)];
-        const splashDmg = Math.max(1, Math.floor(hurt * 0.50));
+        const splashDmg = Math.max(1, Math.floor((hurt > 0 ? hurt : shieldHurt) * 0.50));
+        const before = splashTar.hp;
         splashTar.hp = Math.max(0, splashTar.hp - splashDmg);
-        results.push({
-          target: splashTar.id,
-          hurt: splashDmg,
-          final_hp: splashTar.hp,
-          shield_hurt: 0,
-          final_shield: Math.max(0, splashTar.shield || 0),
-          extra: 0,
-        });
+        if (splashTar.hp < before) {
+          wakeEffects.push({
+            trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [splashTar.id],
+            src_type: 1, src_id: 20920, id: 20921, effect_phase: phase, // FightFeature[20921] act=20655
+            change_type: 200000, change_value: [-(before - splashTar.hp)], remove_round: 0,
+          });
+        }
         if (battleState) battleState.samsaraEvents = (battleState.samsaraEvents || 0) + 1;
       }
     }
@@ -7243,7 +7328,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     if (actor.talent === 21740 && t.side !== actor.side && t.hp > 0 && after <= 0 && !t.pendingFaint) {
       const negChanges = [];
       if (t.statLevels) {
-        [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+        STANDARD_STAT_PROPS.forEach(p => {
           const lv = t.statLevels[p] || 0;
           if (lv < 0) negChanges.push({ prop: p, stage: lv });
         });
@@ -7374,33 +7459,9 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       }
     }
 
-    // 雪女-小春日和（23210 霜寒侵蚀）：暴雨下受2次攻击追加50%魔攻额外真伤
+    // 雪女-小春日和（23210 霜寒侵蚀）受击计数（真伤结算与 232100 演出迁至主伤害落账后）
     if (hurt > 0 || shieldHurt > 0) {
       t.hitsTakenThisRound = (t.hitsTakenThisRound || 0) + 1;
-      if (curWeather === WEATHER_IDS.RAIN && t.hitsTakenThisRound === 2) {
-        const snowLady = (allUnits || []).find(u => u && u.hp > 0 && u.side !== t.side && u.talent === 23210 && !u.frostErosionDone);
-        if (snowLady) {
-          snowLady.frostErosionDone = true;
-          const extraDmg = Math.max(1, Math.floor((snowLady.attrs.mag_atk || 100) * 0.50));
-          after = Math.max(0, after - extraDmg);
-        }
-      }
-    }
-
-    // 阿特洛波斯（23060 绞杀）：敌方血量下降低于15%时立即斩杀扣除15%最大生命
-    if (after > 0 && !t.strangledThisRound) {
-      const atropos = (allUnits || []).find(u => u && u.hp > 0 && u.side !== t.side && u.talent === 23060);
-      if (atropos) {
-        const ov = atropos.talentParamOverride || {};
-        const line = Number(ov.hpLine) > 0 ? Number(ov.hpLine) : 0.15;
-        const cutPct = Number(ov.dmg) > 0 ? Number(ov.dmg) : 0.15;
-        const maxH = t.maxHp || (t.attrs && t.attrs.hp) || t.hp;
-        if ((after / maxH) < line) {
-          t.strangledThisRound = true;
-          const cut = Math.max(1, Math.floor(maxH * cutPct));
-          after = Math.max(0, after - cut);
-        }
-      }
     }
 
     // 玉子烧（23120 软绵回忆）：受创施加已损生命护盾
@@ -7450,7 +7511,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
           f.nemainBloodFoe = (f.nemainBloodFoe || 0) + perFoe;
           while (f.nemainBloodFoe >= 5) {
             f.nemainBloodFoe -= 5;
-            [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+            STANDARD_STAT_PROPS.forEach(p => {
               gainStat(f, p, -1, { effects: wakeEffects, srcId: 23170, atkId: actor.id, srcServantId: actor.id, phase });
             });
           }
@@ -7529,9 +7590,9 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       if (exclT1.yoshinoAtkDown && actor.hp > 0) {
         gainStat(actor, 101, -exclT1.yoshinoAtkDown, { effects: wakeEffects, srcId: PROP_FEATURE_IDS[101], atkId: t.id, srcServantId: t.id, phase });
       }
-      // 记忆的笔记本（吉普莉尔专属）：每受到一次伤害，暴击能力等级提升 1 级（此前标记零消费）
+      // 记忆的笔记本（吉普莉尔专属）：每受到一次伤害，暴击能力等级提升 1 级（走 60120 无 act 静默条目，避免 attr_code_111 白块）
       if (exclT1.jibrilCritOnHurt && t.hp > 0) {
-        gainStat(t, 111, exclT1.jibrilCritOnHurt, { effects: wakeEffects, srcId: PROP_FEATURE_IDS[111], atkId: actor.id, srcServantId: t.id, phase });
+        gainStat(t, 111, exclT1.jibrilCritOnHurt, { effects: wakeEffects, srcId: 60120, featureId: 60120, atkId: actor.id, srcServantId: t.id, phase });
       }
       // 鹊儿圣器（雀儿专属）：受到暴击伤害时，随机 1 项攻击 +1 级
       if (crit && exclT1.sparrowCritAtkUp && t.hp > 0) {
@@ -7541,7 +7602,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     }
     // 冰糖燕窝：触发减伤时随机一项能力 +1
     if (relicHurtMitTriggered && t.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
       t.statLevels = t.statLevels || {};
       const oldLv = t.statLevels[p] || 0;
@@ -7562,7 +7623,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // 圣器「受击随机能力提升」（释天 17001004：携带者受到伤害后，随机 1 项能力提升 1 级）。
     // 每**次受击**触发一次（不是每段伤害），与天赋的受击触发同区。上限 +6。
     if (hurt > 0 && t.relicDmg && t.relicDmg.hurtRandomStatUp && t.hp >= 0 && actor.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
       t.statLevels = t.statLevels || {};
       const oldLv = t.statLevels[p] || 0;
@@ -7609,6 +7670,146 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // 落账并回净变化：results.final_hp 保持纯伤害口径，客户端 final_hp + 200000 演出(delta)
     // 与服务端终值一致。after=0（击杀）不并——治疗不得复活、追加伤害无需再补刀。
     t.hp = after > 0 ? Math.max(0, after + (t.hp - preLandHp)) : after;
+    // 属性吸收回血 6 族（20060/20080/20190/20310/20360/20900）：落账后推官方 20062..20902 (act=20015, tips="#src回复了生命")
+    if (pendingAbsorbHeal > 0 && t.hp > 0) {
+      const before = t.hp;
+      t.hp = Math.min(t.maxHp || before, t.hp + pendingAbsorbHeal);
+      const realHeal = t.hp - before;
+      if (realHeal > 0) {
+        wakeEffects.push({
+          trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
+          src_type: 1, src_id: t.talent, id: ABSORB_HEAL_FEATURE[t.talent] || t.talent, effect_phase: phase,
+          change_type: 200000, change_value: [realHeal], remove_round: 0,
+        });
+      }
+    }
+    // 拇指姑娘（22770 万花）：生命之种受创回血 15%（落账后 + t.hp > 0 守卫 + 正值 +realHeal）
+    if (pendingThumbelinaHeal > 0 && t.hp > 0) {
+      const mul = healReceivedMul(t, allUnits);
+      const healAmt = mul > 0 ? Math.max(1, Math.round(pendingThumbelinaHeal * mul)) : 0;
+      if (healAmt > 0) {
+        const before = t.hp;
+        t.hp = Math.min(t.maxHp || before, t.hp + healAmt);
+        const realHeal = t.hp - before;
+        if (realHeal > 0) {
+          wakeEffects.push({
+            trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
+            src_type: 1, src_id: 22770, id: 22770, effect_phase: phase,
+            change_type: 200000, change_value: [realHeal], remove_round: 0,
+          });
+        }
+      }
+    }
+    // 乌波萨斯拉（21880 无源之源）：物理受击吸取敌方 20% HP 后的自身回血段（落账后 + t.hp > 0 守卫）
+    if (pendingUbboHeal > 0 && t.hp > 0) {
+      const mul = healReceivedMul(t, allUnits);
+      const healAmt = mul > 0 ? Math.max(1, Math.round(pendingUbboHeal * mul)) : 0;
+      if (healAmt > 0) {
+        const before = t.hp;
+        t.hp = Math.min(t.maxHp || before, t.hp + healAmt);
+        const realHeal = t.hp - before;
+        if (realHeal > 0) {
+          wakeEffects.push({
+            trigger_count: 0, atk_servant_id: actor.id, src_servant_id: t.id, tar_servant_ids: [t.id],
+            src_type: 1, src_id: 21880, id: 21880, effect_phase: phase,
+            change_type: 200000, change_value: [realHeal], remove_round: 0,
+          });
+        }
+      }
+    }
+    // 赫拉（22390 天后威严）：造成伤害时附加天赋持有者原始魔攻与敌方当前魔攻之差值的真实伤害
+    // 走官方 FightFeature[223901] (act=20661) 独立 200000 通道：不并入 hurt、不被 20480/22570/22770 缩放，
+    // 客户端先播主伤再播天赋横幅/特效/二段扣血，且位于 killedThisTarget 之前保证击杀钩子正常触发。
+    if (actor.talent === 22390 && (hurt > 0 || shieldHurt > 0) && t.hp > 0) {
+      const heraBaseMatk = actor.attrs ? actor.attrs.mag_atk : (actor.mag_atk || 0);
+      const tMatk = (t.attrs ? t.attrs.mag_atk : (t.mag_atk || 0)) * attrLvMul((t.statLevels && t.statLevels[102]) || 0);
+      if (heraBaseMatk > tMatk) {
+        const extra = Math.floor(heraBaseMatk - tMatk);
+        if (extra > 0) {
+          const before = t.hp;
+          t.hp = Math.max(0, t.hp - extra);
+          if (t.hp < before) {
+            wakeEffects.push({
+              trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [t.id],
+              src_type: 1, src_id: 22390, id: 223901, effect_phase: phase, // FightFeature[223901] act=20661
+              change_type: 200000, change_value: [-(before - t.hp)], remove_round: 0,
+            });
+          }
+        }
+      }
+    }
+    // 八咫乌（21390 日轮的神使）：火/光技能命中后追加最大生命6%伤害（烈日下12%）
+    // 位于主伤害落账之后 + 守卫 t.hp > 0（主伤已击杀绝不再推 21391 负 200000，杜绝二次 dieRemove 崩溃），
+    // 允许追加段致死（Math.max(0)）并按真实扣减 -(before - t.hp) 同步，位于 killedThisTarget 之前。
+    if (actor.talent === 21390 && hurt > 0 && t.hp > 0 && (cfg.nature === 2 || cfg.nature === 5)) {
+      const ratio = (curWeather === WEATHER_IDS.SUN) ? 0.12 : 0.06;
+      const extra = Math.max(1, Math.round(t.maxHp * ratio));
+      const before = t.hp;
+      t.hp = Math.max(0, t.hp - extra);
+      const real = before - t.hp;
+      if (real > 0) {
+        wakeEffects.push({
+          trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [t.id],
+          src_type: 1, src_id: 21390, id: 21391, effect_phase: phase, // FightFeature[21391] act=20500
+          change_type: 200000, change_value: [-real], remove_round: 0,
+        });
+      }
+    }
+    // 迦楼罗（22730 琉璃心）：攻击中毒目标附加自身速度25%数值的伤害（同八咫乌 21390 落账后 + 守卫 t.hp > 0 + 允许致死）
+    if (actor.talent === 22730 && hurt > 0 && t.hp > 0 && t.buffs && t.buffs[BUFF_IDS.POISON]) {
+      const spd = (actor.attrs && actor.attrs.speed) || 100;
+      const extra = Math.max(1, Math.round(spd * 0.25));
+      const before = t.hp;
+      t.hp = Math.max(0, t.hp - extra);
+      const real = before - t.hp;
+      if (real > 0) {
+        wakeEffects.push({
+          trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [t.id],
+          src_type: 1, src_id: 22730, id: 22730, effect_phase: phase,
+          change_type: 200000, change_value: [-real], remove_round: 0,
+        });
+      }
+    }
+    // 雪女-小春日和（23210 霜寒侵蚀）：暴雨下受 2 次攻击追加 50% 魔攻额外真伤（FightFeature[232100] act=20011 单通道）
+    if ((hurt > 0 || shieldHurt > 0) && t.hp > 0 && curWeather === WEATHER_IDS.RAIN && t.hitsTakenThisRound === 2) {
+      const snowLady = (allUnits || []).find(u => u && u.hp > 0 && u.side !== t.side && u.talent === 23210 && !u.frostErosionDone);
+      if (snowLady) {
+        snowLady.frostErosionDone = true;
+        const extraDmg = Math.max(1, Math.floor(((snowLady.attrs && snowLady.attrs.mag_atk) || 100) * 0.50));
+        const before = t.hp;
+        t.hp = Math.max(0, t.hp - extraDmg);
+        if (t.hp < before) {
+          wakeEffects.push({
+            trigger_count: 0, atk_servant_id: actor.id, src_servant_id: snowLady.id, tar_servant_ids: [t.id],
+            src_type: 1, src_id: 23210, id: 232100, effect_phase: phase, // FightFeature[232100] act=20011
+            change_type: 200000, change_value: [-(before - t.hp)], remove_round: 0,
+          });
+        }
+      }
+    }
+    // 阿特洛波斯（23060 绞杀）：敌方血量下降低于 15% 时立即斩杀扣除 15% 最大生命（FightFeature[230600] act=20656 单通道）
+    if (t.hp > 0 && !t.strangledThisRound) {
+      const atropos = (allUnits || []).find(u => u && u.hp > 0 && u.side !== t.side && u.talent === 23060);
+      if (atropos) {
+        const ov = atropos.talentParamOverride || {};
+        const line = Number(ov.hpLine) > 0 ? Number(ov.hpLine) : 0.15;
+        const cutPct = Number(ov.dmg) > 0 ? Number(ov.dmg) : 0.15;
+        const maxH = t.maxHp || (t.attrs && t.attrs.hp) || t.hp;
+        if ((t.hp / maxH) < line) {
+          t.strangledThisRound = true;
+          const cut = Math.max(1, Math.floor(maxH * cutPct));
+          const before = t.hp;
+          t.hp = Math.max(0, t.hp - cut);
+          if (t.hp < before) {
+            wakeEffects.push({
+              trigger_count: 0, atk_servant_id: actor.id, src_servant_id: atropos.id, tar_servant_ids: [t.id],
+              src_type: 1, src_id: 23060, id: 230600, effect_phase: phase, // FightFeature[230600] act=20656
+              change_type: 200000, change_value: [-(before - t.hp)], remove_round: 0,
+            });
+          }
+        }
+      }
+    }
     // 沙罗曼达（20790 爆炎炼成）：使用火属性技能造成伤害时，30%几率产生爆炸，
     // 使目标受到（当前生命值20%）的追加伤害——放主伤害落账后：按受击后当前生命算，且为真伤（不走护盾）
     if (actor.talent === 20790 && Number(cfg.nature) === 2 && hurt > 0 && t.hp > 0 && rnd() < 0.30) {
@@ -7954,7 +8155,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // —— 批次D 等级操作技（二百五十二）——
     // 雏凤稚炎（10228）：造成伤害后，随机复制敌方（该目标）最高的一项能力等级；己方该项更高则无效
     if (cfg.id === 10228 && hurt > 0 && t.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const tLv = props.map(pp => (t.statLevels && t.statLevels[pp]) || 0);
       const maxLv = Math.max(...tLv);
       if (maxLv > 0) {
@@ -8030,7 +8231,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
         results.push({ target: o.id, hurt: dmg, final_hp: o.hp, shield_hurt: oShieldHurt, final_shield: Math.max(0, o.shield || 0), extra: 0 });
       });
     }
-    const killedThisTarget = (preLandHp > 0 && t.hp <= 0);
+    const killedThisTarget = (preLandHp > 0 && t.hp <= 0 && !isMultiBarPending(t));
     // 湮灭（10328）：击倒敌方时，对敌方其他誓灵造成被击倒誓灵最大生命值 50% 的伤害，由敌方均摊（FightFeature[126951] act=20804）
     if (killedThisTarget && skillRule && skillRule.onKillMaxHpSplitPct && Number(hurt) > 0) {
       const others = (allUnits || []).filter(u => u && u.hp > 0 && u.side !== actor.side && u.id !== t.id);
@@ -8274,7 +8475,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
       }
     }
   }
-  results.wakeEffects = wakeEffects;
+  results.wakeEffects = stripDeadTargetAfterSkillDmg(results, wakeEffects);
   return results;
 }
 
@@ -8323,7 +8524,7 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
       if (!u) return;
       initUnitBattleState(u);
       const lv = u.statLevels || {};
-      [101, 102, 103, 104, 105, 111, 113, 115].forEach(p => {
+      STANDARD_STAT_PROPS.forEach(p => {
         const oldLv = Number(lv[p]) || 0;
         if (oldLv === 0) return;
         lv[p] = 0;
@@ -8445,13 +8646,17 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
   }
   if (rule.nukeShell) {
     const cost = Math.max(1, Math.round((actor.maxHp || 1) * 0.20));
+    const beforeActor = actor.hp;
     actor.hp = Math.max(1, actor.hp - cost);
+    const realCost = beforeActor - actor.hp;
     // 2026-12-03：施放自损改用官方 FightFeature[13226] (act=20651) + 跟随 actIndex 的 phase（原写死 effect_phase=3 在 actIndex>0 时失配）
-    effects.push({
-      trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [actor.id],
-      src_type: 3, src_id: 10372, id: 13226, effect_phase: phase,
-      change_type: 200000, change_value: [-cost], remove_round: 0,
-    });
+    if (realCost > 0) {
+      effects.push({
+        trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [actor.id],
+        src_type: 3, src_id: 10372, id: 13226, effect_phase: phase,
+        change_type: 200000, change_value: [-realCost], remove_round: 0,
+      });
+    }
     actor.firstHitTo1 = true;
     actor.firstHitTo1Round = Number(battleState && battleState.round || 0) + 1;
   }
@@ -8748,7 +8953,7 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
   if (rule.forgive) {
     // 10414 无上宽恕：清除自身全部能力等级；5 回合内造成伤害/暴击率 +n×10%
     let cleared = 0;
-    [101, 102, 103, 104, 105, 111, 113, 115].forEach(pr => {
+    STANDARD_STAT_PROPS.forEach(pr => {
       const oldLv = (actor.statLevels && actor.statLevels[pr]) || 0;
       if (oldLv === 0) return;
       cleared += Math.abs(oldLv);
@@ -8930,6 +9135,53 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
   if (rule.fusionSelf) {
     // 元素融合（10173）：同属性修正在 same 段、克制增伤在乘区段；官方无持续回合描述 → 持续到战斗结束
     actor.fusionActive = true;
+  }
+  // 人狼化形（10193）：切换狼人姿态（1135016 光/20870 ↔ 1136017 暗/21370）、物攻+1（由 rule.statChanges 下发）
+  // 且所有攻击技能都拥有本属性修正（werewolfAllSame 在 same 段消费）
+  if (Number(cfg && cfg.id) === 10193 && actor && actor.hp > 0) {
+    actor.werewolfAllSame = true;
+    const baseType = Number(actor.type) || 0;
+    if (baseType === 1135016 || baseType === 1136017 || actor.talent === 20870 || actor.talent === 21370) {
+      if (actor.werewolfOrigTalent == null) actor.werewolfOrigTalent = actor.talent;
+      if (actor.werewolfOrigNature == null) actor.werewolfOrigNature = actor.nature;
+      const isMoon = (Number(actor.werewolfForm || baseType) === 1136017) || (actor.talent === 21370);
+      const nextType = isMoon ? 1135016 : 1136017;
+      const nextTalent = isMoon ? 20870 : 21370;
+      const nextNature = isMoon ? 5 : 6;
+      const rawSkin = Number(actor.skin || actor.skin_id) || 0;
+      const rawSuf = rawSkin % 100;
+      const suf = (rawSuf >= 1 && rawSuf <= 4) ? rawSuf : Math.min(4, Math.max(1, (Number(actor.star) || 2) - 1));
+      const nextSkin = nextType * 100 + suf;
+      actor.werewolfForm = nextType;
+      actor.talent = nextTalent;
+      actor.nature = nextNature;
+      effects.push({
+        trigger_count: 0,
+        atk_servant_id: actor.id,
+        src_servant_id: actor.id,
+        tar_servant_ids: [actor.id],
+        src_type: 3, // 技能来源（D9c）
+        src_id: 10193,
+        id: 117302, // FightFeature[117302] tips="狼人改变了自身的形态！"
+        effect_phase: phase,
+        change_type: 300040, // FIGHT_EFF_CHANGE_TYPE_SKIN
+        change_value: [nextSkin],
+        remove_round: 0,
+      });
+      effects.push({
+        trigger_count: 0,
+        atk_servant_id: actor.id,
+        src_servant_id: actor.id,
+        tar_servant_ids: [actor.id],
+        src_type: 3,
+        src_id: 10193,
+        id: 60120, // 静默同步属性角标（光 5 ↔ 暗 6）
+        effect_phase: phase,
+        change_type: 300003, // FIGHT_EFF_CHANGE_TYPE_CHANGE_NATURE
+        change_value: [nextNature],
+        remove_round: 0,
+      });
+    }
   }
   if (rule.nextOutDmgUpChoices) {
     // 欧气传输（10197）：四选一随机，nextOutDmgUp 一次性消耗（乘区段）
@@ -9136,7 +9388,7 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
   }
   if (rule.mirrorClearSelfPositive) {
     // 10335 百漠消解：自身所有正向能力等级归零，目标降低相应数量的同类能力等级
-    const props = [101, 102, 103, 104, 105, 111, 113, 115];
+    const props = STANDARD_STAT_PROPS;
     const pos = [];
     props.forEach(p => {
       const lv = (actor.statLevels && actor.statLevels[p]) || 0;
@@ -9198,7 +9450,7 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
   }
   if (rule.stealAndDistributeStats) {
     // 10402 回归初始：清除目标所有能力等级，并将同等级同种类能力随机分配给己方全体
-    const props = [101, 102, 103, 104, 105, 111, 113, 115];
+    const props = STANDARD_STAT_PROPS;
     const allies = (allUnits || []).filter(a => a && a.hp > 0 && a.side === actor.side);
     targets.forEach(t => {
       if (!t || t.hp <= 0) return;
@@ -9374,7 +9626,7 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
         // 藤林杏（22330 曲折心意）：自身能力等级下降时提升相应数量随机能力；上升时获得 10% 最大生命护盾
         if (tar.talent === 22330) {
           if (realDelta < 0) {
-            const props = [101, 102, 103, 104, 105, 111, 113, 115].filter(p => p !== prop);
+            const props = STANDARD_STAT_PROPS.filter(p => p !== prop);
             const kyouGains = [];
             for (let i = 0; i < Math.abs(realDelta); i++) {
               const p = props[Math.floor(rnd() * props.length)];
@@ -9424,10 +9676,9 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
 
   // 2b. 爱知给予（10302）「将自身能力等级覆盖敌方」（二百六十七 §8 同族 P1，2026-11-07）：
   // 按施放者当前各能力等级逐项覆盖目标（delta = 施放者 − 目标，逐项非零才动）。
-  // 走 gainStat 统一出口（免疫/反转/±6 钳制/100000 展示事件一处生效）；8 项属性面含会心 111——
-  // 客户端血条图标表无 111，该项只动数值不显图标（二百六十六口径）。
+  // 走 gainStat 统一出口（免疫/反转/±6 钳制/100000 展示事件一处生效）；按官方常规 7 项能力面同步（不含 111 暴击等级）。
   if (rule.statLevelCopy) {
-    const COPY_PROPS = [101, 102, 103, 104, 105, 111, 113, 115];
+    const COPY_PROPS = STANDARD_STAT_PROPS;
     targets.forEach(tar => {
       if (!tar || tar.hp <= 0) return;
       for (const p of COPY_PROPS) {
@@ -9464,9 +9715,9 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState)
         // 无印目标直接跳过；命中后消费黄印（印源=哈斯塔 22440 回合开始上印）。
         if (b.requireYellowSign && !tar.yellowSign) return;
         // 10302 爱知给予：desc「当能力等级总和大于等于1时，使敌方陷入中毒状态」——
-        // 施放者 8 项能力等级总和不足则跳过异常施加（"覆盖能力等级"本体在上方 statLevelCopy 段）。
+        // 施放者常规 7 项能力等级总和不足则跳过异常施加（"覆盖能力等级"本体在上方 statLevelCopy 段）。
         if (b.requireStatSum != null) {
-          const statLvSum = [101, 102, 103, 104, 105, 111, 113, 115]
+          const statLvSum = STANDARD_STAT_PROPS
             .reduce((s2, p) => s2 + ((actor.statLevels && actor.statLevels[p]) || 0), 0);
           if (statLvSum < Number(b.requireStatSum)) return;
         }
@@ -9741,10 +9992,10 @@ function checkUnitCanAct(actor, units, actIndex) {
         tar_servant_ids: [actor.id],
         src_type: 1,
         src_id: 22460,
-        id: 22460,
+        id: 224601, // FightFeature[224601] act=20009, tips="#tar陷入了梦魇！"
         effect_phase: phase,
         change_type: 0,
-        change_value: [],
+        change_value: [0],
         remove_round: 0,
       }],
     };
@@ -9862,7 +10113,7 @@ function checkUnitCanAct(actor, units, actIndex) {
       return { canAct: false, reason: 'soul_paint', effects: [...preEffects] };
     }
     const dropEffects = [];
-    const pool = [101, 102, 103, 104, 105, 111, 113, 115];
+    const pool = STANDARD_STAT_PROPS;
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -10307,7 +10558,7 @@ function settleRoundEndTicks(units, battleState) {
     // 保登心爱（22870 天然自来熟）：每存在一名点兔誓灵，随机一项能力+1
     if (u.talent === 22870 && u.hp > 0) {
       const rabbitCount = (units || []).filter(x => x && x.hp > 0 && x.side === u.side && isGochuumon(x.type)).length;
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       u.statLevels = u.statLevels || {};
         for (let i = 0; i < rabbitCount; i++) {
           const p = props[Math.floor(Math.random() * props.length)];
@@ -10353,7 +10604,7 @@ function settleRoundEndTicks(units, battleState) {
 
         // 伊吹风子（22340 最终海星使）：每拥有 1 颗海星标记，随机能力等级提升 1 级
     if (u.starfish > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const changeVals = [];
       for (let i = 0; i < u.starfish; i++) {
         const p = props[Math.floor(Math.random() * props.length)];
@@ -10385,18 +10636,13 @@ function settleRoundEndTicks(units, battleState) {
 
     // 鲲（21280 逍遥游）：回合结束时，随机 2 项不同能力提升 1 级；若命中魔攻（102）或速度（105），下回合水伤 +50%
     //
-    // ⚠️ 展示口径（2026-10-27 真机工单「鲲的被动还是只有上升一级」）：
-    //   effect.id 必须逐项填**官方能力变化条目** 20001~20008（PROP_FEATURE_IDS），不是天赋 id 21280。
-    //   客户端 FeatureLoop.dealFeatureEff（Modules/fight/FeatureCase/FeatureLoop.lua:137）按 `id`
-    //   取展示条目：`GetFeature(slot8.id)` 无 tips 就整段跳过飘字；FightFeature[21280] 只有 name
-    //   （无 tips、无 act），所以 187 拆条后仍「零文字反馈」。再叠上血条图标表只有 7 项
-    //   （无会心 111，Modules/scene/SceneUnitHeadItem.lua:95），8 选 2 有 25% 的回合第二项落在会心，
-    //   玩家就只剩一个图标 —— 这才是「只有上升一级」的体感来源。
+    // ⚠️ 展示与 7 项池口径（二百六十六 + 三百四十七纠偏）：
+    //   effect.id 必须逐项填**官方能力变化条目** 20001~20007（PROP_FEATURE_IDS），不是天赋 id 21280；
+    //   常规能力池使用 STANDARD_STAT_PROPS（7 项：101~105, 113, 115，不含无贴图/无面板的 111 暴击等级）。
     //   src_id 仍填 21280：横幅取名（FeatureTipsLeft 读 src_id）与客户端分组键
     //   （FightLoop.lua:1456 `src_servant_id .. "#" .. src_id`）都靠它，两条才会归进同一批动画。
-    //   这是 gainStat() 的既有默认写法（id 默认 PROP_FEATURE_IDS[prop]），也是 21000 处女座同款。
     if (u.talent === 21280) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const shuffled = props.slice().sort(() => Math.random() - 0.5);
       const picked = shuffled.slice(0, 2);
       let triggeredWaterBoost = false;
@@ -10538,7 +10784,7 @@ function settleRoundEndTicks(units, battleState) {
         const doStat = riceBoth || rnd() < 0.5;
         const doHeal = riceBoth || !doStat;
         if (doStat) {
-          const props = [101, 102, 103, 104, 105, 111, 113, 115];
+          const props = STANDARD_STAT_PROPS;
           const p = props[Math.floor(rnd() * props.length)];
           u.statLevels = u.statLevels || {};
           const oldLv = u.statLevels[p] || 0;
@@ -10705,7 +10951,7 @@ function settleRoundEndTicks(units, battleState) {
     hasturList.forEach(hastur => {
       (units || []).forEach(tar => {
         if (!tar || tar.hp <= 0 || !tar.yellowSign) return;
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const isAlly = (tar.side === hastur.side);
         const p = props[Math.floor(Math.random() * props.length)];
         tar.statLevels = tar.statLevels || {};
@@ -10969,7 +11215,7 @@ function settleRoundEndTicks(units, battleState) {
     const darkAllies = (units || []).filter(a => a && a.hp > 0 && a.side === hel.side && a.id !== hel.id && natureOf(a.type) === 6);
     if (darkAllies.length > 0) {
       const tar = darkAllies[Math.floor(Math.random() * darkAllies.length)];
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(Math.random() * props.length)];
       tar.statLevels = tar.statLevels || {};
       const oldLv = tar.statLevels[p] || 0;
@@ -11001,7 +11247,7 @@ function settleRoundEndTicks(units, battleState) {
   nidhoggList.forEach(nidhogg => {
     const enemies = (units || []).filter(e => e && e.hp > 0 && e.side !== nidhogg.side);
     if (enemies.length === 0) return;
-    const props = [101, 102, 103, 104, 105, 111, 113, 115];
+    const props = STANDARD_STAT_PROPS;
     props.forEach(p => {
       let minLv = 0;
       enemies.forEach(e => {
@@ -11050,7 +11296,7 @@ function settleRoundEndTicks(units, battleState) {
   const dagdaList = (units || []).filter(u => u && u.hp > 0 && u.talent === 22640);
   if (dagdaList.length > 0 && battleState && battleState.samsaraEvents > 0) {
     dagdaList.forEach(dagda => {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const maxHp = Number(dagda.maxHp || (dagda.attrs && dagda.attrs.hp) || dagda.hp) || 1000;
       const shieldVal = Math.max(1, Math.round(maxHp * 0.05));
       dagda.shield = (Number(dagda.shield) || 0) + shieldVal;
@@ -11099,7 +11345,7 @@ function settleRoundEndTicks(units, battleState) {
   // 89. 高朱蒙（21870 东明圣王）：回合结束时清除自身负面能力等级，每清除1级提升下回合10%伤害
   (units || []).forEach(u => {
     if (!u || u.hp <= 0 || u.talent !== 21870) return;
-    const props = [101, 102, 103, 104, 105, 111, 113, 115];
+    const props = STANDARD_STAT_PROPS;
     let clearedCount = 0;
     const changes = [];
     props.forEach(p => {
@@ -11208,7 +11454,7 @@ function settleRoundEndTicks(units, battleState) {
         });
       } else {
         // 206103: 赋予坚定的决心（随机两项能力等级 +2）
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const shuffled = props.slice().sort(() => Math.random() - 0.5);
         const picked = shuffled.slice(0, 2);
         tar.statLevels = tar.statLevels || {};
@@ -11348,7 +11594,7 @@ function settleRoundEndTicks(units, battleState) {
       const foes = (units || []).filter(f => f && f.hp > 0 && f.side !== u.side);
       if (foes.length > 0) {
         const tar = foes[Math.floor(Math.random() * foes.length)];
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(Math.random() * props.length)];
         gainStat(tar, p, -1, { effects, srcId: 21070, atkId: u.id, srcServantId: u.id, phase: 7 });
         const allies = (units || []).filter(a => a && a.hp > 0 && a.side === u.side);
@@ -11362,7 +11608,7 @@ function settleRoundEndTicks(units, battleState) {
 
     // 99. 子（21990 通灵）：回合末随机增加1级能力（被击败誓灵数上限5名）
     if (u.talent === 21990 && (u.ziDefeatedCount || 0) > 0 && (u.ziDefeatedCount || 0) <= 5) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(Math.random() * props.length)];
       gainStat(u, p, 1, { effects, srcId: 21990, atkId: u.id, srcServantId: u.id, phase: 7 });
     }
@@ -11410,7 +11656,7 @@ function settleRoundEndTicks(units, battleState) {
       allies.forEach(a => {
         const heal = Math.max(1, Math.round(a.maxHp * 0.10));
         a.hp = Math.min(a.maxHp, a.hp + heal);
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(Math.random() * props.length)];
         gainStat(a, p, 1, { effects, srcId: 21150, atkId: u.id, srcServantId: u.id, phase: 7 });
         effects.push({
@@ -11433,24 +11679,28 @@ function settleRoundEndTicks(units, battleState) {
     if (u.talent === 21180) {
       const poisoned = (units || []).filter(a => a && a.hp > 0 && a.side === u.side && a.buffs && a.buffs[BUFF_IDS.POISON]);
       poisoned.forEach(a => {
-        const heal = Math.max(1, Math.round(a.maxHp * 0.15));
-        a.hp = Math.min(a.maxHp, a.hp + heal);
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const rawHeal = Math.max(1, Math.round(a.maxHp * 0.15 * healReceivedMul(a, units)));
+        const before = a.hp;
+        a.hp = Math.min(a.maxHp, a.hp + rawHeal);
+        const realHeal = a.hp - before;
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(Math.random() * props.length)];
         gainStat(a, p, 1, { effects, srcId: 21180, atkId: u.id, srcServantId: u.id, phase: 7 });
-        effects.push({
-          trigger_count: 0,
-          atk_servant_id: u.id,
-          src_servant_id: u.id,
-          tar_servant_ids: [a.id],
-          src_type: 1,
-          src_id: 21180,
-          id: 21180,
-          effect_phase: 7,
-          change_type: 200000,
-          change_value: [heal],
-          remove_round: 0,
-        });
+        if (realHeal > 0) {
+          effects.push({
+            trigger_count: 0,
+            atk_servant_id: u.id,
+            src_servant_id: u.id,
+            tar_servant_ids: [a.id],
+            src_type: 1,
+            src_id: 21180,
+            id: 211805, // FightFeature[211805] act=20015
+            effect_phase: 7,
+            change_type: 200000,
+            change_value: [realHeal],
+            remove_round: 0,
+          });
+        }
       });
     }
 
@@ -11468,7 +11718,7 @@ function settleRoundEndTicks(units, battleState) {
       const allies = (units || []).filter(a => a && a.hp > 0 && a.side === u.side && a.statLevels &&
         Object.values(a.statLevels).some(lv => lv < 0));
       allies.forEach(a => {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(Math.random() * props.length)];
         gainStat(a, p, 2, { effects, srcId: 21260, atkId: u.id, srcServantId: u.id, phase: 7 });
       });
@@ -11495,7 +11745,7 @@ function settleRoundEndTicks(units, battleState) {
     }
     // 蛟（20780 不稳定进化）：回合结束时，随机1项能力提升2级，随机1项能力下降1级（两项独立掷取）
     if (u.talent === 20780) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const pUp = props[Math.floor(Math.random() * props.length)];
       const pDown = props[Math.floor(Math.random() * props.length)];
       gainStat(u, pUp, 2, { effects, srcId: 20780, atkId: u.id, srcServantId: u.id, phase: 7 });
@@ -11565,7 +11815,7 @@ function settleRoundEndTicks(units, battleState) {
 
     // 58. 凤凰-稚羽（21600 雏凤之姿）：回合末所有能力等级上升一级直至与场上最高等级看齐
     if (u.talent === 21600) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       u.statLevels = u.statLevels || {};
       props.forEach(p => {
         let maxLv = u.statLevels[p] || 0;
@@ -11614,7 +11864,7 @@ function settleRoundEndTicks(units, battleState) {
 
     // 45. 玉藻前（20650 杀生石）：被感染者每回合结束时随机1项能力下降1级
     if (u.infectedByTamamo) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(Math.random() * props.length)];
       u.statLevels = u.statLevels || {};
       const oldLv = u.statLevels[p] || 0;
@@ -11990,7 +12240,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
   if (actor.talent === 20220 && (Number(cfg.kind) === 3 || cfg.power === 0)) {
     (targets || []).forEach(tar => {
       if (tar && tar.hp > 0 && tar.side === actor.side && tar.id !== actor.id) {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const prop = props[Math.floor(rnd() * props.length)];
         const boost = 1 + Math.floor(rnd() * 2);
         tar.statLevels = tar.statLevels || {};
@@ -12058,21 +12308,25 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
         const defVal = (tar.attrs ? tar.attrs.mag_def : (tar.mag_def || 100));
         // 同主骨架口径：(lv+5)/50 × atk/def × 威力30（灵蛇之珠）
         const chaseDmg = Math.max(1, Math.round(((Number(actor.level) || 1) + 5) / 50 * (atkVal * 30) / Math.max(1, defVal)));
-        tar.hp = Math.max(1, tar.hp - chaseDmg);
-        effects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id,
-          src_servant_id: actor.id,
-          tar_servant_ids: [tar.id],
-          src_type: 1,
-          src_id: 22040,
-          id: 22041, // 官方追击展示条目（FightFeature[22041] act=20500 挥剑）；22040 是 name-only 条目=客户端静默无演出（2026-11-07 与弗雷 22131 同族修复）
-          effect_phase: phase,
-          change_type: 200000,
-          change_value: [-chaseDmg],
-          remove_round: 0,
-        });
-        if (rnd() < 0.50) {
+        const beforeTar = tar.hp;
+        tar.hp = Math.max(0, tar.hp - chaseDmg);
+        const realChase = beforeTar - tar.hp;
+        if (realChase > 0) {
+          effects.push({
+            trigger_count: 0,
+            atk_servant_id: actor.id,
+            src_servant_id: actor.id,
+            tar_servant_ids: [tar.id],
+            src_type: 1,
+            src_id: 22040,
+            id: 22041, // 官方追击展示条目（FightFeature[22041] act=20500 挥剑）；22040 是 name-only 条目=客户端静默无演出（2026-11-07 与弗雷 22131 同族修复）
+            effect_phase: phase,
+            change_type: 200000,
+            change_value: [-realChase],
+            remove_round: 0,
+          });
+        }
+        if (tar.hp > 0 && rnd() < 0.50) {
           tar.buffs = tar.buffs || {};
           tar.buffs[BUFF_IDS.POISON] = { level: 1, duration: 3 };
           // 三百一十三：原 change_type:0 空 effect（id 90001 还是麻痹生效的错文案）零显示——
@@ -12167,7 +12421,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
       const allyUp = (allUnits || []).some(a => a && a.hp > 0 && a.side === levi.side && a.id !== levi.id && a.statLevels &&
         Object.values(a.statLevels).some(lv => lv > 0));
       if (allyUp) {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(rnd() * props.length)];
         levi.statLevels = levi.statLevels || {};
         const oldLv = levi.statLevels[p] || 0;
@@ -12201,7 +12455,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
       const foeDown = (allUnits || []).some(f => f && f.hp > 0 && f.side !== behe.side && f.statLevels &&
         Object.values(f.statLevels).some(lv => lv < 0));
       if (foeDown) {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(rnd() * props.length)];
         behe.statLevels = behe.statLevels || {};
         const oldLv = behe.statLevels[p] || 0;
@@ -12341,6 +12595,11 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
         a.persephoneNextDmgBonus = bonus;
       }
     });
+    effects.push({
+      trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [actor.id],
+      src_type: 1, src_id: 21510, id: 21511, effect_phase: phase, // FightFeature[21511] act=20657, tips="#src将冥界的力量赋予了其他人！"
+      change_type: 0, change_value: [0], remove_round: 0,
+    });
   }
 
   // =========================================================================
@@ -12386,7 +12645,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
     if (sumLv(actor.side) <= sumLv(actor.side === 0 ? 1 : 0)) {
       const allies = (allUnits || []).filter(u => u && u.hp > 0 && u.side === actor.side);
       allies.forEach(a => {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(rnd() * props.length)];
         gainStat(a, p, 1, { effects, srcId: 21010, atkId: actor.id, srcServantId: actor.id, phase });
       });
@@ -12437,20 +12696,24 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
           const magAtkLv = (actor.statLevels && actor.statLevels[102]) || 0;
           const ratio = 0.35 + (magAtkLv * 0.05);
           const burst = Math.max(1, Math.round(tar.hp * ratio));
-          tar.hp = Math.max(1, tar.hp - burst);
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: actor.id,
-            src_servant_id: actor.id,
-            tar_servant_ids: [tar.id],
-            src_type: 1,
-            src_id: 21100,
-            id: 21101, // FightFeature[21101] act=20658 爆发演出
-            effect_phase: phase,
-            change_type: 200000,
-            change_value: [-burst],
-            remove_round: 0,
-          });
+          const beforeTar = tar.hp;
+          tar.hp = Math.max(0, tar.hp - burst);
+          const realBurst = beforeTar - tar.hp;
+          if (realBurst > 0) {
+            effects.push({
+              trigger_count: 0,
+              atk_servant_id: actor.id,
+              src_servant_id: actor.id,
+              tar_servant_ids: [tar.id],
+              src_type: 1,
+              src_id: 21100,
+              id: 21101, // FightFeature[21101] act=20658 爆发演出
+              effect_phase: phase,
+              change_type: 200000,
+              change_value: [-realBurst],
+              remove_round: 0,
+            });
+          }
           pushStackBuffEffect(effects, { buffId: 21100, stacks: 0, tarId: tar.id, srcId: 21100, srcServantId: actor.id, atkId: actor.id, phase });
         } else if (tar.cancerClawStacks === 1) {
           // 偷取1项能力
@@ -12485,7 +12748,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
   if (actor.talent === 22020 && (Number(cfg.kind) === 3 || isFriendEff(cfg.effType))) {
     const allies = (allUnits || []).filter(u => u && u.hp > 0 && u.side === actor.side);
     allies.forEach(a => {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
       gainStat(a, p, 1, { effects, srcId: 22020, atkId: actor.id, srcServantId: actor.id, phase });
     });
@@ -12579,25 +12842,29 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
         Object.values(tar.statLevels).forEach(lv => { totalStats += Math.abs(lv || 0); });
         if (totalStats >= 6) {
           const extraDmg = Math.max(1, Math.round(totalStats * 0.10 * tar.maxHp / 100));
-          tar.hp = Math.max(1, tar.hp - extraDmg);
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: actor.id,
-            src_servant_id: actor.id,
-            tar_servant_ids: [tar.id],
-            src_type: 1,
-            src_id: 23160,
-            id: 23160,
-            effect_phase: phase,
-            change_type: 200000,
-            change_value: [-extraDmg],
-            remove_round: 0,
-          });
+          const beforeTar = tar.hp;
+          tar.hp = Math.max(0, tar.hp - extraDmg);
+          const realExtra = beforeTar - tar.hp;
+          if (realExtra > 0) {
+            effects.push({
+              trigger_count: 0,
+              atk_servant_id: actor.id,
+              src_servant_id: actor.id,
+              tar_servant_ids: [tar.id],
+              src_type: 1,
+              src_id: 23160,
+              id: 23160,
+              effect_phase: phase,
+              change_type: 200000,
+              change_value: [-realExtra],
+              remove_round: 0,
+            });
+          }
           // 偷取3项正向能力1级
           const posProps = Object.keys(tar.statLevels).filter(k => tar.statLevels[k] > 0).slice(0, 3);
           posProps.forEach(pk => {
             const p = Number(pk);
-            gainStat(tar, p, -1, { effects, srcId: 23160, atkId: actor.id, srcServantId: actor.id, phase });
+            if (tar.hp > 0) gainStat(tar, p, -1, { effects, srcId: 23160, atkId: actor.id, srcServantId: actor.id, phase });
             gainStat(actor, p, 1, { effects, srcId: 23160, atkId: actor.id, srcServantId: actor.id, phase });
           });
         }
@@ -12668,7 +12935,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
       const foes = (allUnits || []).filter(u => u && u.hp > 0 && u.side !== actor.side);
       if (foes.length > 0) {
         const tar = foes[Math.floor(rnd() * foes.length)];
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const prop = props[Math.floor(rnd() * props.length)];
         tar.statLevels = tar.statLevels || {};
         const oldLv = tar.statLevels[prop] || 0;
@@ -12702,7 +12969,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
       const allies = (allUnits || []).filter(u => u && u.hp > 0 && u.side === ama.side);
       if (allies.length > 0) {
         const tar = allies[Math.floor(rnd() * allies.length)];
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const prop = props[Math.floor(rnd() * props.length)];
         tar.statLevels = tar.statLevels || {};
         const oldLv = tar.statLevels[prop] || 0;
@@ -12796,7 +13063,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
     const hitFoes = results.filter(r => (Number(r.hurt) > 0 || Number(r.shield_hurt) > 0) && (allUnits || []).some(u => u && u.id === r.target && u.side !== actor.side));
     const hitCount = hitFoes.length;
     if (hitCount > 0 && actor.hp > 0) {
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const prop = props[Math.floor(rnd() * props.length)];
       actor.statLevels = actor.statLevels || {};
       const oldLv = actor.statLevels[prop] || 0;
@@ -12858,7 +13125,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
       if (Number(r.hurt) > 0 || Number(r.shield_hurt) > 0) {
         const tar = (allUnits || []).find(u => u && u.id === r.target && u.hp > 0 && u.side !== actor.side);
         if (tar && ((tar.hp / tar.maxHp) < 0.5 || actor.arroganceBoth)) {
-          const props = [101, 102, 103, 104, 105, 111, 113, 115];
+          const props = STANDARD_STAT_PROPS;
           const shuffled = props.slice().sort(() => rnd() - 0.5);
           const picked = shuffled.slice(0, 2);
           const changeVals = [];
@@ -12902,7 +13169,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
           if (tar.hearts >= 3) {
             tar.hearts = 0;
             pushStackBuffEffect(effects, { buffId: 22750, stacks: 0, tarId: tar.id, srcId: 22750, srcServantId: actor.id, atkId: actor.id, phase });
-            const allProps = [101, 102, 103, 104, 105, 111, 113, 115];
+            const allProps = STANDARD_STAT_PROPS;
             const changeVals = [];
             allProps.forEach(p => {
               tar.statLevels = tar.statLevels || {};
@@ -13220,7 +13487,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
     matchedAllies.forEach(ally => {
       const shieldVal = Math.max(1, Math.round(ally.maxHp * 0.10));
       ally.shield = (Number(ally.shield) || 0) + shieldVal;
-      const props = [101, 102, 103, 104, 105, 111, 113, 115];
+      const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
       ally.statLevels = ally.statLevels || {};
       const oldLv = ally.statLevels[p] || 0;
@@ -13268,7 +13535,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
       windAllies.forEach(ally => {
         const healAmt = Math.min(ally.maxHp - ally.hp, Math.max(1, Math.round(ally.maxHp * 0.04)));
         if (healAmt > 0) ally.hp += healAmt;
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(rnd() * props.length)];
         ally.statLevels = ally.statLevels || {};
         const oldLv = ally.statLevels[p] || 0;
@@ -13521,7 +13788,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
   if (cfg.nature === 2) {
     (allUnits || []).forEach(hestia => {
       if (hestia && hestia.hp > 0 && hestia.talent === 20830) {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const p = props[Math.floor(rnd() * props.length)];
         hestia.statLevels = hestia.statLevels || {};
         const oLv = hestia.statLevels[p] || 0;
@@ -13639,7 +13906,9 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
         foes.forEach(f => {
           const before = f.hp;
           f.hp = Math.max(0, f.hp - sacrifice);
-          effects.push(featureFxEffect(actor, 22840, 22840, 200000, [f.hp - before], [f.id], phase));
+          if (f.hp < before) {
+            effects.push(featureFxEffect(actor, 22840, 22841, 200000, [f.hp - before], [f.id], phase)); // FightFeature[22841] act=20011
+          }
         });
       }
     }
@@ -13669,7 +13938,7 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
             ally.hwanungBuffMit = 0.25;
           }
         } else {
-          const props = [101, 102, 103, 104, 105, 111, 113, 115];
+          const props = STANDARD_STAT_PROPS;
           for (let i = 0; i < 2; i++) {
             const p = props[Math.floor(rnd() * props.length)];
             gainStat(ally, p, 1, { effects, srcId: 22920, atkId: actor.id, srcServantId: ally.id, phase });
@@ -13679,8 +13948,8 @@ function checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actIndex
     }
   }
 
-  // 出口统一展开（客户端按目标下标消费 change_value，见 splitEffectByTarget 注释）
-  return flattenEffects(effects);
+  // 出口统一展开 + 剔除指向主伤已击杀目标的 AFTER_SKILL 负向 200000（客户端二次 dieRemove 守卫）
+  return flattenEffects(stripDeadTargetAfterSkillDmg(results, effects));
 }
 
 // 回合开始专属天赋触发器（如朱雀「泣朱」）
@@ -13854,7 +14123,7 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
       const foes = (units || []).filter(x => x && x.hp > 0 && x.side !== u.side);
       if (foes.length > 0) {
         const targets = (mAtkLv < 0) ? foes : [foes[Math.floor(Math.random() * foes.length)]];
-        const props = [101, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS.filter(p => p !== 102);
         targets.forEach(foe => {
           gainStat(foe, 102, -1, { effects, srcId: 23190, atkId: u.id, srcServantId: u.id, phase: 8 });
           gainStat(u, 102, 1, { effects, srcId: 23190, atkId: u.id, srcServantId: u.id, phase: 8 });
@@ -13885,6 +14154,11 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
         const targetList = (lowestAllies.length === allies.length) ? allies : lowestAllies;
         targetList.forEach(tar => {
           tar.syaroDmgBonus = isGochuumon(tar.type) ? 0.65 : 0.50;
+          effects.push({
+            trigger_count: 0, atk_servant_id: u.id, src_servant_id: u.id, tar_servant_ids: [tar.id],
+            src_type: 1, src_id: 22900, id: 22901, effect_phase: 8, // FightFeature[22901] act=20653
+            change_type: 0, change_value: [0], remove_round: 0,
+          });
         });
       }
     }
@@ -13926,7 +14200,7 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
           tar_servant_ids: [tar.id],
           src_type: 1, // FIGHT_EFF_FEATURE
           src_id: 22440,
-          id: 22440,
+          id: 224400, // FightFeature[224400] act=20701
           effect_phase: 8, // TRIGGER_TIME_BEFORE_ALL_ATTACK
           change_type: 300019,
           change_value: [encodeBuffVal(22440, 1)],
@@ -13948,7 +14222,7 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
       const fateChanges = [];
       (units || []).forEach(x => {
         if (!x || x.hp <= 0) return;
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         const shuffled = props.slice().sort(() => Math.random() - 0.5).slice(0, 2);
         x.statLevels = x.statLevels || {};
         shuffled.forEach(p => {
@@ -14027,7 +14301,7 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
     if (u.talent === 21000) {
       const allies = (units || []).filter(a => a && a.hp > 0 && a.side === u.side);
       if (allies.length > 0) {
-        const props = [101, 102, 103, 104, 105, 111, 113, 115];
+        const props = STANDARD_STAT_PROPS;
         averageUnitsHpByRatio(allies).forEach(({ unit: a, delta }) => {
           if (delta !== 0) {
             effects.push(featureFxEffect(u, 21000, 21001, 200000, [delta], [a.id], 8));
@@ -14049,7 +14323,13 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
     // 97. 小舟酱（21420 前线情报）：回合初随机获得 10%/35%/80%/150% 增伤
     if (u.talent === 21420) {
       const pool = [0.10, 0.35, 0.80, 1.50];
-      u.xiaozhouDmgBonus = pool[Math.floor(Math.random() * pool.length)];
+      const idx = Math.floor(Math.random() * pool.length);
+      u.xiaozhouDmgBonus = pool[idx];
+      effects.push({
+        trigger_count: 0, atk_servant_id: u.id, src_servant_id: u.id, tar_servant_ids: [u.id],
+        src_type: 1, src_id: 21420, id: 214201 + idx, effect_phase: 8, // FightFeature[214201..214204] act=20700/20702/20703/20704 + tips
+        change_type: 0, change_value: [0], remove_round: 0,
+      });
     }
 
     // 92. 双子座（21090 光影双生）：被攻击一次后效果清零（回合初不重置，仅在受击时清零）
@@ -14211,7 +14491,18 @@ function applyLureReorder(actors, currentIdx) {
   return false;
 }
 
+// 多血条 BOSS 辅助（唤灵殿堂 P2，对齐客户端 Servant.switchHp / FightLoop.checkSwitchHpEvent）：
+// 破条单位当回合内 hp==0 保持非活跃（不行动、不再被追伤或治疗抬离 0），仅屏蔽击杀/亡语钩子，
+// 待回合末 switchPendingHpBars 切入下一管血条。
+function isMultiBarPending(u) {
+  return !!(u && u.hp <= 0 && Array.isArray(u.hpList) && u.hpList.length > 0);
+}
+function isUnitAlive(u) {
+  return !!(u && (u.hp > 0 || (Array.isArray(u.hpList) && u.hpList.length > 0)));
+}
+
 module.exports = {
+  isMultiBarPending, isUnitAlive,
   natureOf, stepOf, stepOfStar, phyleOf, natureRelate, naturePer, MAGIC_ARROW, ABSORB_TALENT_NATURE,
   calcAttrs, skillCfg, buildSkillPool, defaultSkills, buildUsingPool, aiUsable, targetsOfEff, resolveTargetPos, isFriendEff,
   nearestOne, frontEnemies, firstFrontEnemy, backEnemies, firstBackEnemy, pickExtremeUnit,
@@ -14219,9 +14510,10 @@ module.exports = {
   settleSkill, sortActors, applySkillPriorities, SKILL_PRIO_TABLE, skillChanceMul, NATURE_WEEK, feelCritBonus, feelHitBonus,
   attrLvMul, hitDodgeLvMul, effectiveSpeed, initUnitBattleState, resetUnitForNextWave,
   applySkillEffects, checkUnitCanAct, settleRoundEndTicks, settleRoundStartTalents, settleBattleStartTalents,
-  RELIC_ROUND_HEAL, splitEffectByTarget, sanitizeEffectTargets, isZeroAttrChange, flattenEffects, gainStat,
+  RELIC_ROUND_HEAL, splitEffectByTarget, sanitizeEffectTargets, isZeroAttrChange, flattenEffects, stripDeadTargetAfterSkillDmg, gainStat,
   featureFxEffect, FX_23090, FX_23100, FX_23120,
   PROP_CODES, PROP_ATTR_NAMES, PROP_FEATURE_IDS, BUFF_IDS, BUFF_FEATURE_IDS,
+  STANDARD_STAT_PROPS, HARMONIZE_NAT_TO_PROP, WISDOM_TEMPER_NAT_TO_PROP,
   encodeAttrVal, encodeBuffVal, getSkillRule,
   FIGHT_EXTRA, CRIT_STAGE_RATES, critRateOfStage,
   WEATHER_IDS, hasNuwaAura, checkTalentsAfterSkill,

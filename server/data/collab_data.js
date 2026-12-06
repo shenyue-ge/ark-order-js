@@ -73,10 +73,10 @@ const PLAN_BATTERY_SCORE = 41; // 旧式部件（60000039→41）
 // SideStory3「废墟城市」（CfgCopy 1079010100 round=3）：BWIKI 道中 lv45-50、BOSS lv55
 const PLAN_SIDE_COPY = 1079010100;
 const PLAN_SIDE_WAVES = [
-  [[{ type: 1242006, level: 45 }, { type: 1112012, level: 45 }, { type: 1421005, level: 45 }],
-   [{ type: 1131006, level: 45 }, { type: 1043006, level: 45 }, { type: 1042001, level: 45 }],
-   [{ type: 1042001, level: 50 }, { type: 1112012, level: 50 }, { type: 1131006, level: 50 }],
-   [{ type: 1445041, level: 55, boss: 1 }, { type: 1335004, level: 55, boss: 1 }, { type: 1042001, level: 55, boss: 1 }]],
+  [{ type: 1242006, level: 45 }, { type: 1112012, level: 45 }, { type: 1421005, level: 45 }],
+  [{ type: 1131006, level: 45 }, { type: 1043006, level: 45 }, { type: 1042001, level: 45 }],
+  [{ type: 1042001, level: 50 }, { type: 1112012, level: 50 }, { type: 1131006, level: 50 }],
+  [{ type: 1445041, level: 55, boss: 1 }, { type: 1335004, level: 55, boss: 1 }, { type: 1042001, level: 55, boss: 1 }],
 ];
 // 潘多拉的决意（CfgCopy 1080010101「星之梦高难」lv100；BWIKI BOSS lv120 九血条 → 单波高血量）
 const PLAN_DARE_COPY = 1080010101;

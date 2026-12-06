@@ -103,6 +103,10 @@ for (let barrier = 1; barrier <= 130; barrier++) {
             problems.push({ barrier, round: r, kind: '内部id透传', detail: `ct=${ct} id=${e.id} id=${t}` });
           }
         }
+        if (ct === 100000 && (e.change_value || []).some((v) => Math.floor(Number(v) / 1000) === 111)
+            && (Number(e.id) === 20008 || Number(e.id) === 20000)) {
+          problems.push({ barrier, round: r, kind: '会心111白块事件', detail: `ct=${ct} src=${e.src_id} id=${e.id} val=${JSON.stringify(e.change_value)}` });
+        }
       }
     }
     if (sent.slice(before).some((x) => x[0] === 'm_fight_scene_result_toc')) { finished = true; break; }

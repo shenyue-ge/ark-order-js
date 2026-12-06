@@ -23,6 +23,7 @@ const CH = require('../data/chaos_data');
 const L = require('../lib');
 const { log, pushGoodsUpdate, pushAssetChange } = L;
 const T = require('../data/tower_data');
+const ES = require('../data/enemy_skin');
 const MF = require('./map_fight');
 const FC = T.FC;
 const { buildFormation } = require('./servant');
@@ -256,10 +257,10 @@ function handlePrepare(conn) {
   const brief = e => ({
     id: 8000000 + floor,
     type: e.type,
-    star: 4,
+    star: ES.enemyStarOfLevel(e.level),
     name: '',
     level: e.level,
-    skin_id: e.type * 100 + 1,
+    skin_id: ES.enemySkinOf(e.type, e.level),
   });
   conn.sendToc('m_tower_prepare_toc', {
     field: wave.slice(0, 6).map(brief),

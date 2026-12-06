@@ -17,6 +17,7 @@ const { MAP_CONFIGS } = require('../data/map_configs');
 const { getStageDetail, rollStageDrops } = require('../data/stage_drop_data');
 const { relicBonusOf } = require('../data/relic_data');
 const FC = require('../data/fight_core');
+const ES = require('../data/enemy_skin');
 const { buildFormation } = require('./servant');
 const { effectOfSlot } = require('../data/lineup_data');
 const T = require('./tower_fight');   // resolveRound / unitToc
@@ -83,14 +84,16 @@ function buildAllies(teamId, alloc) {
   return out;
 }
 
-function buildEnemies(wave, idxBase, alloc) {
-  const w = (wave || []).slice(0, 6);
+function buildEnemies(wave, idxBase, alloc, fieldCap) {
+  const cap = fieldCap || 3;
+  const full = (wave || []).slice();
+  const w = full.slice(0, cap);
   const tiles = ENEMY_TILES_BY_COUNT[w.length] || ENEMY_TILES_BY_COUNT[3];
   return w.map((e, i) => {
     const u = MF.mkEnemyUnit(e, idxBase + i, tiles[i]);
     u.bid = alloc.next(1);
-    // 敌方皮肤固定 type*100+1（与 map_fight.fightServantOf 的默认口径、smoke_stage 断言一致）
-    u.skin = Number(e.type) * 100 + 1;
+    // 沿用 mkEnemyUnit 按等级推导的进化皮（含跨骨架与无表怪兜底）；防空兜底走同一单口
+    if (!u.skin) u.skin = ES.enemySkinOf(e.type, u.level, e.skin);
     return u;
   });
 }
@@ -130,11 +133,15 @@ function runBattle(opts) {
   let over = false, win = false;
 
   for (let w = 0; w < batches.length && !over; w++) {
-    const enemies = buildEnemies(batches[w], w * 10, alloc);
+    const fullWave = (batches[w] || []).slice();
+    const fieldCap = MF.enemyFieldLimit(cfg, fightId, w + 1);
+    const enemies = buildEnemies(fullWave, w * 10, alloc, fieldCap);
+    const enemyBench = fullWave.slice(fieldCap);
+    let nextIdx = w * 10 + enemies.length;
     if (!enemies.length) continue;
     if (w === 0) {
       enemyNature = enemies[0].nature;
-      units0 = units0.concat(enemies.map(T.unitToc)); // 首波敌方算「进场单位」，随 rec.units 一起下发
+      units0 = units0.concat(enemies.map(T.unitToc)); // 首波场上敌方算「进场单位」，随 rec.units 一起下发
     }
     f.enemies = enemies;
     for (const e of enemies) {
@@ -144,11 +151,24 @@ function runBattle(opts) {
     while (true) {
       if (f.round > FIGHT_MAX_ROUND) { over = true; win = false; break; } // 超回合判负
       const fl = T.resolveRound(f, {});
-      // 首波的首回合不带 enter_list（units 已含），后到波的首回合带新敌进场
-      rounds.push({ fight_list: fl, enter_list: (w > 0 && first) ? enemies.map(T.unitToc) : [] });
+      // 本回合阵亡敌方由替补同格顶替（与 map_fight.substituteEnemyBench 同口径），增援随本回合 enter_list 录像
+      const roundEnters = (w > 0 && first) ? enemies.map(T.unitToc) : [];
+      if (enemyBench.length && !allies.every(a => a.hp <= 0)) {
+        for (let ei = 0; ei < enemies.length; ei++) {
+          if (enemies[ei].hp > 0 || !enemyBench.length) continue;
+          const spec = enemyBench.shift();
+          const sub = MF.mkEnemyUnit(spec, nextIdx++, enemies[ei].pos);
+          sub.bid = alloc.next(1);
+          if (!sub.skin) sub.skin = ES.enemySkinOf(spec.type, sub.level, spec.skin);
+          enemies[ei] = sub;
+          monsters.push({ id: Number(sub.skin) || 0, val: Number(sub.level) || 1, type: Number(sub.talent) || 0 });
+          roundEnters.push(T.unitToc(sub));
+        }
+      }
+      rounds.push({ fight_list: fl, enter_list: roundEnters });
       first = false;
       f.round++;
-      if (enemies.every(e => e.hp <= 0)) { kills += enemies.length; break; }
+      if (enemies.every(e => e.hp <= 0) && !enemyBench.length) { kills += fullWave.length; break; }
       if (allies.every(a => a.hp <= 0)) { over = true; win = false; break; }
     }
     if (!over && w === batches.length - 1) win = true;
@@ -197,15 +217,27 @@ function runBattle(opts) {
 // ---- 单场奖励（与 map_fight.onBattleWon 同公式；不自造新口径）----
 // 首通加成、誓灵掉落、双倍金币一律**不发**：自律派遣是周回，且结算面板没有收卡通道
 // （见 调研-自律派遣 §5.6）。
-function battleRewards(barrierId, fightId, kills, enemyNature) {
+function battleRewards(barrierId, fightId, kills, enemyNature, teamId) {
   const cfg = MAP_CONFIGS[barrierId];
   const isBoss = Number(cfg && cfg.bossPoint) === Number(fightId);
   const detail = getStageDetail(barrierId, fightId) || {};
   const chapter = Math.floor((Number(barrierId) % 1000000) / 10000) || 1;
   const suggestLv = detail.suggestLv || (chapter * 10 - 5);
-  const silver = isBoss
+  let baseSilver = isBoss
     ? Math.round(30 + suggestLv * 6)
     : Math.max(10, Math.round(8 + (suggestLv - 1)));
+  // 哥布林（20510 宝物收集）：携带战斗时金币 +10%（与 map_fight.js 同口径）
+  let goblinMul = 0;
+  if (teamId) {
+    const CH = require('../data/chaos_data');
+    const f = buildFormation(teamId, S.formations[teamId]);
+    const ids = (f.field || []).concat(f.bench || []).map(Number).filter(n => n > 0);
+    if (ids.some(sid => {
+      const b = S.servants.find(x => Number(x.id) === sid);
+      return b && CH.talentOf(b) === 20510;
+    })) goblinMul = 0.10;
+  }
+  const silver = Math.round(baseSilver * (1 + goblinMul));
   const items = rollStageDrops(barrierId, fightId, enemyNature, isBoss, 1) || [];
   const roleExp = ROLE_LEVEL.battleRoleExp(barrierId, kills);
   return { silver, items, roleExp, isBoss };

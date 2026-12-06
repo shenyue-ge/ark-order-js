@@ -9,6 +9,7 @@ const { rollStageDrops } = require('../data/stage_drop_data');
 const FC = require('../data/fight_core');
 const CH = require('../data/chaos_data');
 const EV = require('../data/evolution_rules'); // 星级规整（种族值档位按 star 取，见 fightServantOf/mkAllyUnit）
+const ES = require('../data/enemy_skin');      // 敌方按等级进化皮（只改外观，不动敌方属性公式）
 const { pushTeamReset, buildFormation, battleRosterOf, teamServantOf, pushServantsBrief, makeServantBrief, pushLineupIfChanged, usingSkillsOf } = require('./servant');
 const { effectOfSlot } = require('../data/lineup_data');
 const { advanceMissions, playedTheaters } = require('./activity');
@@ -61,11 +62,11 @@ function chapterUnlockedTo(barrierId) {
 //   单关解锁 barrierCanEnter(exId)=m_copy_barrier_info_toc.barriers 含 EX id（唯一判据，不下发=锁死）；
 //   每日次数 getExCopyRemainTimes()=EX_COPY_MAX_TIMES-getDailyTimes(20004)，客户端只显示不拦，拒绝是服务端职责；
 //   本影(HLBOSS)=链外隐藏 BOSS，绑定 cfg.ex.hlBossPos（CfgMap hlboss.stand 立绘位），不进 monsterChain。
-// ⚠️ 官方 CopyConst.EX_COPY_MAX_TIMES=3；本服用户拍板改 10（三百一十四）——客户端 Net2.lua
+// ⚠️ 官方 CopyConst.EX_COPY_MAX_TIMES=3；本服用户拍板改 30（原三百一十四改 10，三百四十九再扩 30）——客户端 Net2.lua
 //   PS-EX-COPY-TIMES 补丁同步改 CopyConst（显示 lblExTimes"次数：x/N"与 EX 模式自动回落门控
 //   changeExMode(isOpenExCopy() && remain>0) 都现读该常量），**两处必须同值**，否则次数显示骗人
 //   （显示 0/3 实际还能进，或页面提前退出 EX 模式）。
-const EX_COPY_MAX_TIMES = 10;  // 官方 CopyConst.EX_COPY_MAX_TIMES=3，本服扩到 10（客户端补丁同步）
+const EX_COPY_MAX_TIMES = 30;  // 官方 CopyConst.EX_COPY_MAX_TIMES=3，本服扩到 30（客户端补丁同步）
 const EX_DAILY_ID = 20004;     // RoleMgr.getDailyTimes 的 actives id
 const EX_UNLOCK_CHAPTER = 7;   // 262012"挑战模式在通关主线关卡6-4后开启"
 // EX 关判别：主线 id 段内关号 11~14（CfgCopyDetail EX base/waves 全落此段，见 gen_ex_config.js N_DAO）
@@ -83,7 +84,7 @@ function exDaily() {
   return S.exState;
 }
 function exRemainTimes() { return Math.max(0, EX_COPY_MAX_TIMES - exDaily().used); }
-// p_daily_entry 增量（客户端 RoleMgr.dailyDic → lblExTimes "次数：x/10"，常量随 PS-EX-COPY-TIMES 补丁）
+// p_daily_entry 增量（客户端 RoleMgr.dailyDic → lblExTimes "次数：x/30"，常量随 PS-EX-COPY-TIMES 补丁）
 function pushExDailyUpdate(conn) {
   conn.sendToc('m_role_daily_update_toc', { updates: [{ id: EX_DAILY_ID, current_times: exDaily().used }] });
 }
@@ -361,14 +362,13 @@ function fightServantOf(id, type, nature, briefPos, opt) {
   const statLevels = o.statLevels || {};
   const buffs = o.buffs || {};
   // skin_id：客户端战斗立绘/spine 形态的唯一来源（Servant.SetSkin / ServantInUI.setSkin：
-  // 9 位皮肤 id 尾数 1-4 = spine 骨架内的星级形态 skin，floor(/100)=S_<typeId> 资源）。
-  // 我方必须下发真实 skin_id（brief 口径，进化皮尾数 2/3/4 = 3/4/5 星形态）——写死 type*100+1
-  // 会把满星誓灵打回初始形态（真机事故：月读 5 星战斗中头上无火）。敌方无 brief，
-  // type*100+1（尾数 1）即怪物默认形态，与官方一致。
+  // 9 位皮肤 id 尾数 1-4 = spine 骨架内的星级形态 skin，floor(/100)=S_<前缀> 资源）。
+  // 我方下发真实 skin_id（brief 口径）；敌方由 mkEnemyUnit 按等级进化门槛（15/35/55）查
+  // skin_config.json 推导并透传 o.skin（含贝希摩斯等跨骨架皮），缺省兜底 type*100+1。
   const skin = o.skin || type * 100 + 1;
   return {
     id: o.bid != null ? o.bid : id, type,
-    name: o.ally && typeof o.name === 'string' ? o.name : '',
+    name: o.ally && typeof o.name === 'string' ? o.name : (typeof o.enemyName === 'string' ? o.enemyName : ''),
     skin_id: skin, nature,
     feature: o.talent ? [o.talent] : [], item: o.relicId ? [o.relicId] : [], level: lv,
     skill: skills,
@@ -378,8 +378,10 @@ function fightServantOf(id, type, nature, briefPos, opt) {
     attr: {
       // ⚠️ shield 不能写死 0：圣器「送给妹妹的面包」等开场护盾必须随进场包下发，
       // 否则客户端血条没有护盾条（服务端有盾、表现层看不到 = 玩家认为"不生效"）。
-      hp, rage: 0, shield: Math.max(0, Math.round(o.shield || 0)), element_shield: [], hp_list: [],
-      max_hp_num: 1, max_hp: hp,
+      hp, rage: 0, shield: Math.max(0, Math.round(o.shield || 0)), element_shield: [],
+      hp_list: Array.isArray(o.hpList) ? o.hpList.slice() : [],
+      max_hp_num: Math.max(1, Number(o.maxHpNum) || (Array.isArray(o.hpList) ? o.hpList.length + 1 : 1)),
+      max_hp: hp,
       phy_atk: attrs.phy_atk, mag_atk: attrs.mag_atk,
       phy_def: attrs.phy_def, mag_def: attrs.mag_def, speed: attrs.speed,
       phy_atk_lv: statLevels[101] || 0,
@@ -399,7 +401,7 @@ function fightServantOf(id, type, nature, briefPos, opt) {
       id: FC.encodeBuffVal(Number(bid), buffs[bid].level || 1),
       val: buffs[bid].duration || 0,
     })),
-    morph_id: 0, power: 0,
+    morph_id: Number(o.morphId) || 0, power: 0,
     // 元素精灵：装备了才发单对象；未装备发空数组（etf 编成 NIL → 客户端 nil → 跳过）
     element: o.element ? elementWireOf(o.element) : [],
     role_id: 0,
@@ -675,7 +677,11 @@ function mkEnemyUnit(e, idx, tile) {
   const lv = e.level || 1;
   const nature = e.nature || FC.natureOf(e.type); // 配置里手写的 nature 优先（关卡资料），否则按 type 推
   const attrs = FC.calcAttrs(e.type, lv, null, 0, null);
-  const maxHp = e.hp || attrs.hp; // wiki 实测 HP 优先
+  if (e.phyAtkMul && Number(e.phyAtkMul) > 0) attrs.phy_atk = Math.round(attrs.phy_atk * Number(e.phyAtkMul));
+  const hpBars = (Array.isArray(e.hpBars) && e.hpBars.length >= 2)
+    ? e.hpBars.map(v => Math.max(1, Math.round(Number(v) || attrs.hp)))
+    : null;
+  const maxHp = hpBars ? hpBars[0] : (e.hp || attrs.hp); // 多血条取首管；否则 wiki 实测 HP 优先
   // 敌方视为全学（等级达标）。⚠️ 无名怪（2011001~4）的技能书是从尤格/莎布等**光系**模板复制来的，
   // 关卡配置用 e.nature 手写覆盖了它们的实际属性（火/风/水/土/暗）。若直接用技能书，
   // 会出现「标着土属性却只会放光箭」（2026-10-18 真机实证）。这里把技能池里的**魔法箭**
@@ -689,8 +695,19 @@ function mkEnemyUnit(e, idx, tile) {
   const skills = poolIds.map(sid => ({ id: sid, pp: (FC.skillCfg(sid) || {}).pp || 30 }));
   const talent = e.talent || FC.talentOf(e.type) || 0;
   const unit = {
-    id: 60000001 + idx, type: e.type, nature, level: lv, side: 1, pos: tile.slice(),
+    id: 60000001 + idx, type: e.type, nature, level: lv,
+    // star/skin 仅用于外观下发与 fight_core 换皮天赋（20700 宝箱怪 / 10193 狼人化形）；
+    // 不参与上方 FC.calcAttrs 计算，保证全关卡数值零波动。
+    star: ES.enemyStarOfLevel(lv),
+    skin: ES.enemySkinOf(e.type, lv, e.skin),
+    side: 1, pos: tile.slice(),
     hp: maxHp, maxHp, shield: 0, attrs, skills,
+    hpList: hpBars ? hpBars.slice(1) : [],
+    maxHpNum: hpBars ? hpBars.length : 1,
+    phase: 1,
+    morphId: Number(e.morphId) || 0,
+    enemyName: typeof e.name === 'string' ? e.name : '',
+    phaseBuff: e.phaseBuff || null,
     dmgMul: 0, selfMit: 0, teamMit: 0, dodge: 0, critLv: 0,
     critMul: 0, critMit: 0, immuneCrit: false, natMul: {}, weekMul: 0,
     talent,
@@ -730,6 +747,8 @@ function substituteBench(st) {
     // ⇒ 登场当回合不进 targeting pool（不行动、不被指向），下一回合起参战。标记自过期
     // （只在 st.round===enteringRound 的那一回合生效，无需清理）。
     sub.enteringRound = st.round;
+    st.wireUnits = st.wireUnits || [];
+    st.wireUnits.push(dead, sub);
     st.allies[i] = sub;
     st.standRemovals.push(Number(b.id)); // 场外头像移除（真实 id，与 stand_list 同空间）
     st.pendingEnters.push(fightServantOf(sub.id, sub.type, sub.nature, briefPosOf(dead.pos), {
@@ -750,6 +769,67 @@ function substituteBench(st) {
     log(`[fight] 替补上位：sid=${b.id} 顶替 sid=${dead.id}（波${st.batch || 1} 回合${st.round}）`);
   }
   return moved;
+}
+
+// 敌方同场上阵人数上限（原版规则）：默认最多 3 只，其余在替补位、场上阵亡后同格顶替上场；
+// 例外：挑战模式（EX）3-4EX~8-4EX 的本影（HLBOSS）第二波一口气全上（4 只同场），
+// 而 9-3EX（1091300）/ 9-4EX（1091400）本影恢复为最多 3 只 + 替补。
+function enemyFieldLimit(cfg, copyId, batch) {
+  if (cfg && cfg.ex && Number(copyId) === Number(cfg.shadowPoint) && Number(batch) >= 2) {
+    const mid = Number(cfg.mapId);
+    if (mid !== 1091300 && mid !== 1091400) return 6;
+  }
+  return 3;
+}
+
+// 敌方替补上位：本回合阵亡的敌方空位由 enemyBench 依次同格顶替，enter 载荷随本回合包下发
+//（客户端 FightLoop.afterRound → CheckNew → onBorn 在死亡移除后、checkTwoSideServant 判空前
+// 生成新单位，既防「场上敌全灭但替补尚存」触发网络未收到误报，又避免当回合 fight_list 指向未建单位）。
+function substituteEnemyBench(st, roundEffects) {
+  if (!st || !Array.isArray(st.enemyBench) || !st.enemyBench.length) return false;
+  st.pendingEnters = st.pendingEnters || [];
+  st.wireUnits = st.wireUnits || [];
+  st.waveEnemiesAll = st.waveEnemiesAll || (st.enemies ? st.enemies.slice() : []);
+  const entered = [];
+  for (let i = 0; i < (st.enemies || []).length; i++) {
+    const dead = st.enemies[i];
+    if (!dead || dead.hp > 0) continue;
+    if (!st.enemyBench.length) break;
+    const spec = st.enemyBench.shift();
+    const idx = st.enemyIdxNext != null ? st.enemyIdxNext++ : st.waveEnemiesAll.length;
+    const sub = assignEnemyBid(mkEnemyUnit(spec, idx, dead.pos), st);
+    st.wireUnits.push(dead, sub);
+    st.waveEnemiesAll.push(sub);
+    st.enemies[i] = sub;
+    entered.push(sub);
+    // 进场快照必须在入场天赋（settleBattleStartTalents）之前构建，避免客户端吃双份属性增量
+    st.pendingEnters.push(fightServantOf(sub.id, sub.type, sub.nature, briefPosOf(dead.pos), {
+      level: sub.level, hpOverride: sub.maxHp, usingIds: null,
+      skin: sub.skin,
+      statLevels: sub.statLevels, buffs: sub.buffs,
+      talent: sub.talent, relicId: sub.relicId,
+      bid: sub.bid,
+    }));
+    log(`[fight] 敌方替补上位：type=${sub.type}(lv${sub.level} hp${sub.maxHp} bid=${sub.bid}) 顶替 bid=${dead.bid}（波${st.batch || 1} 回合${st.round}，余替补=${st.enemyBench.length}）`);
+  }
+  if (!entered.length) return false;
+  const as = activeAssist(st.copyId);
+  if (as && as.kind === 'vuln') applyAssistVuln(as, entered);
+  const bornFx = FC.settleBattleStartTalents((st.allies || []).concat(st.enemies || []), st);
+  if (bornFx.length && Array.isArray(roundEffects)) roundEffects.push(...bornFx);
+  return true;
+}
+
+// 当前波总敌数 / 已击杀敌数（含已被替补顶掉的阵亡敌）
+function waveEnemyCount(st) {
+  if (!st) return 0;
+  if (Array.isArray(st.waveEnemiesAll) && st.waveEnemiesAll.length) return st.waveEnemiesAll.length;
+  return (st.enemies || []).length;
+}
+function waveKilledCount(st) {
+  if (!st) return 0;
+  const src = (Array.isArray(st.waveEnemiesAll) && st.waveEnemiesAll.length) ? st.waveEnemiesAll : (st.enemies || []);
+  return src.filter(e => e && e.hp <= 0).length;
 }
 
 // 场外待命替补（p_stand_servant：战斗界面场外头像位）：id 用真实誓灵 id（纯展示层 OutServant，
@@ -822,10 +902,14 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
       S.fightState.allies.forEach(a => { if (a.hp > 0) allies.push(a); });
     }
     // 敌方：按当前战斗点当前波取阵容，镜像站位 x 取反。
-    // 誓灵类敌人最多 3 个（前排 x=2/3），量产型 monster 小怪排后排补充位（x=3 剩余格），可超过 3 个。
+    // 原版上限：默认最多 3 只同时上场、其余进 enemyBench 待阵亡替补；
+    // 例外：3-4EX~8-4EX 本影第二波一口气全上（4 只同场），9-3EX/9-4EX 本影恢复最多 3 只 + 替补。
     const copyId = S.fightState && S.fightState.copyId;
     const batches = fightBatches(S.fightState);
-    const wave = (batches[batch - 1] || batches[0] || []).slice(0, 6);
+    const fullWave = (batches[batch - 1] || batches[0] || []).slice();
+    const fieldCap = enemyFieldLimit(mapCfg(), copyId, batch);
+    const wave = fullWave.slice(0, fieldCap);
+    const enemyBenchSpecs = fullWave.slice(fieldCap);
     const TILES_BY_COUNT = {
       1: [[2, 0]],
       2: [[2, -1], [2, 1]],
@@ -839,7 +923,10 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
     wave.forEach((e, i) => {
       const unit = assignEnemyBid(mkEnemyUnit(e, i, tiles[i]), S.fightState);
       enterList.push(fightServantOf(unit.id, e.type, unit.nature, briefPosOf(tiles[i]), {
-        level: unit.level, hpOverride: unit.maxHp, usingIds: null,
+        level: unit.level, hpOverride: unit.maxHp, attrsOverride: unit.attrs, usingIds: null,
+        skin: unit.skin, // 只传外观 skin，不传 star（保持敌方属性公式零波动）
+        enemyName: unit.enemyName, morphId: unit.morphId,
+        hpList: unit.hpList, maxHpNum: unit.maxHpNum,
         statLevels: unit.statLevels, buffs: unit.buffs,
         talent: unit.talent, relicId: unit.relicId,
         bid: unit.bid, // 客户端战斗 id（wire id）
@@ -849,6 +936,10 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
     if (S.fightState) {
       S.fightState.allies = allies;
       S.fightState.enemies = enemies;
+      S.fightState.enemyBench = enemyBenchSpecs;
+      S.fightState.enemyIdxNext = enemies.length;
+      S.fightState.waveEnemiesAll = enemies.slice();
+      S.fightState.wireUnits = (batch === 1 ? [] : (S.fightState.wireUnits || [])).concat(allies, enemies);
       if (batch === 1) {
         S.fightState.teamId = (S.mapState && S.mapState.lastId) || 1;
         S.fightState.weather = S.fightState.weather || { start_weather: 0, weather_end_round: 0 };
@@ -857,7 +948,7 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
         S.fightState.standRemovals = [];
       }
     }
-    oppNum = wave.length;
+    oppNum = fullWave.length;
     // 活动助战（1105）：第一波应用全量效果 + 助战登场；后续波只补"每敌首次受伤"标记
     // （折纸对转场后的新一波敌人同样生效，其余三条只在"战斗开始"触发）。
     // ⚠️ 顺序依赖：必须放在 enter_list 构建**之后**。fightServantOf 会把 statLevels 读成
@@ -892,7 +983,7 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
         (S.fightState.allies || []).concat(S.fightState.enemies || []), S.fightState);
       if (startFx.length) roundEffects.push(...startFx);
     }
-    log(`[fight] 波${batch} 回合1 进场 copy=${copyId}：我方 ${allies.length} + 敌方 ${oppNum}（${enemies.map(e => `lv${e.level} hp${e.maxHp}`).join(',')}）`);
+    log(`[fight] 波${batch} 回合1 进场 copy=${copyId}：我方 ${allies.length} + 敌方 ${enemies.length}${enemyBenchSpecs.length ? `(+${enemyBenchSpecs.length}替补)` : ''}（${enemies.map(e => `lv${e.level} hp${e.maxHp}`).join(',')}）`);
   }
   // 天气自然回合到期重置
   if (S.fightState && S.fightState.weather && S.fightState.weather.start_weather > 0) {
@@ -905,8 +996,10 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
   // 四个 effect 产生点（startTalents/applySkillEffects/checkTalentsAfterSkill/endTicks）全覆盖。
   const stAll = (S.fightState && S.fightState.allies) || [];
   const stEns = (S.fightState && S.fightState.enemies) || [];
+  const stWire = (S.fightState && S.fightState.wireUnits) || [];
+  const stWaveEns = (S.fightState && S.fightState.waveEnemiesAll) || [];
   const wireMap = {};
-  stAll.concat(stEns).forEach(u => { wireMap[u.id] = bidOfUnit(u); });
+  stWire.concat(stWaveEns, stAll, stEns).forEach(u => { if (u) wireMap[u.id] = bidOfUnit(u); });
   const toWire = n => wireMap[n] != null ? wireMap[n] : n;
   // 最后一道闸：属性类 effect 里 delta=0 的条目（能力等级已 ±6 上限 / 后土把降级吃掉 /
   // 重置技写死 0）客户端渲染时一定 printError("能力等级变化为0")，且不会改变任何数值。
@@ -939,7 +1032,9 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
     stand_list: buildStandList(),
     remove_stand_list: (S.fightState && S.fightState.standRemovals) ? S.fightState.standRemovals.splice(0, S.fightState.standRemovals.length) : [],
     effect_list: wireEffects,
-    opp_servant_num: oppNum || (S.fightState && S.fightState.enemies ? S.fightState.enemies.filter(e => e.hp > 0).length : 0),
+    opp_servant_num: oppNum || (S.fightState && S.fightState.enemies
+      ? S.fightState.enemies.filter(e => e.hp > 0).length + (Array.isArray(S.fightState.enemyBench) ? S.fightState.enemyBench.length : 0)
+      : 0),
     update: (updates || []).map(u => Object.assign({}, u, { id: toWire(u.id) })), // wire id（客户端按 id 查单位刷 PP）
     // weather 必须发单对象（104 嵌套）：客户端 updateWeatherInfo 直接读 .start_weather/.weather_end_round
     weather: (S.fightState && S.fightState.weather) || { start_weather: 0, weather_end_round: 0 },
@@ -963,7 +1058,8 @@ function exStars(cfg, st, copyId) {
   const rounds = st.round || 1;
   const deaths = (st.allies || []).filter(a => a.hp <= 0).length;
   const chainDead = isMapCleared(cfg, (S.mapState && S.mapState.defeated) || []);
-  const shadowDead = !!(S.mapState && S.mapState.barrierId && progressOf(S.mapState.barrierId).shadowDefeated);
+  const shadowDead = isShadowDefeatedInRun()
+    || !!(S.mapState && S.mapState.barrierId && progressOf(S.mapState.barrierId).shadowDefeated);
   return ec.map((c, i) => {
     const type = c[0], arg = c[1];
     let val = 1;
@@ -986,10 +1082,10 @@ function pushFightResult(conn, fightId, afterResult) {
   // 战斗经验：基础 30 + 每杀 20（1-1 道中 3 怪=90、BOSS 战多波更高；1→2 级需 100）
   // doubleMul 由 onBattleWon 定（主线双倍生效的整关通关为 2，其余 1）——誓灵经验与指挥官经验同样翻倍
   const dblMul = st.doubleMul || 1;
-  const kills = (st.enemies || []).length;
-  // 专注加倍（星图节点 43）：主线/活动副本战斗誓灵经验 +1%/级（CfgGrow des"在主线和活动副本内
-  // 战斗获得经验提升X%"，官方指誓灵经验；指挥官经验另算）
-  const focusMul = 1 + 0.01 * require('./grow').starLv(43);
+  const kills = waveEnemyCount(st);
+  // 专注加倍（星图节点 43：+1%/级）+ 祭坛 buff 10（获得经验 +1%/档）
+  const altarExpMul = (altarMod.allyBuffs() && altarMod.allyBuffs().expMul) || 0;
+  const focusMul = 1 + 0.01 * require('./grow').starLv(43) + altarExpMul;
   // 玄之书族（15004001~4）：携带者获得经验 +5/8/11/15%。按**每只誓灵自己**的圣器算，
   // 所以在下方逐人结算时乘各自的 expMul（见 b.expMul 读取处）。
   const expBase = Math.round((30 + kills * 20) * dblMul * focusMul);
@@ -1139,47 +1235,49 @@ function pushFinalWinResults(conn, fightId) {
 
 
 
+// 本轮探索中影 BOSS（EX 本影 / 主线 11 章"？？？"）是否已被击败：
+// 必须挂在单次会话 S.mapState.shadowDefeated 上，不能读永久存档 progressOf(barrierId).shadowDefeated——
+// 否则全存档击败一次后，重进/周回该关本影永远不再出现（11 章影 BOSS 与对应雾同族）。
+// progressOf(barrierId).shadowDefeated 仍保留作「历史曾击败」落档记录（供星级/统计）。
+function isShadowDefeatedInRun() {
+  return !!(S.mapState && S.mapState.shadowDefeated);
+}
+
 // 存活的怪物节点（未击败的）
 function aliveMonsterNodes() {
   const defeated = (S.mapState && S.mapState.defeated) || [];
   const cfg = mapCfg();
   const alive = cfg.monsterChain.filter(m => !defeated.includes(m));
-  // 影 BOSS（EX 本影 / 主线 11 章"？？？"）：链外打点（不进 monsterChain/击杀计数/全清判定），存活时走上去同样接敌
+  // 影 BOSS（EX 本影 / 主线 11 章"？？？"）：链外打点（不进 monsterChain/击杀计数/全清判定），本轮存活时走上去接敌
   const shadowPos = (cfg.ex && cfg.ex.hlBossPos) || (cfg.shadow && cfg.shadow.pos);
-  if (shadowPos && !(progOfShadow(cfg) || {}).shadowDefeated) alive.push(shadowPos);
+  if (shadowPos && !isShadowDefeatedInRun()) alive.push(shadowPos);
   return new Set(alive);
-}
-// 本影击败态：会话优先，落档在 progressOf(barrierId).shadowDefeated（重进图不复活）
-function progOfShadow(cfg) {
-  return (S.mapState && S.mapState.barrierId) ? progressOf(S.mapState.barrierId) : null;
 }
 
 // 按事件链进度生成地图对象可见性：
 // 存活怪全部可见（val=1）、已击败隐藏（val=0）。
-// 注意不能只显示"链上下一只"：monster_list 会下发全部怪格，客户端踩上去就接敌，
+// 注意不能只显示"链上下一只"：monster_list 会下发全部存活怪格，客户端踩上去就接敌，
 // 隐藏的存活怪表现为"看不见但能打起来的怪"（3-1 相邻两怪实测）。雾在对应怪被击败前保持可见
 function mapObjList() {
   const cfg = mapCfg();
   const defeated = (S.mapState && S.mapState.defeated) || [];
+  const shadowDead = isShadowDefeatedInRun();
   const objs = cfg.monsterChain.map(m => ({ id: m, type: 2, val: defeated.includes(m) ? 0 : 1 }));
   // fogAfter 值支持数组（同一触发怪消散多片雾，10-4 模式）；数值键在 JS 对象里本来就是字符串。
-  // 键=影点（11 章雾恰好各罩一片"？？？"）时，消散判据是 shadowDefeated 而非链 defeated
+  // 键=影点（11 章雾恰好各罩一片"？？？"）时，消散判据是本轮 shadowDefeated 而非永久存档
   for (const [mon, fogs] of Object.entries(cfg.fogAfter)) {
     const triggerDead = defeated.includes(Number(mon))
-      || !!(cfg.shadow && Number(mon) === cfg.shadow.pos && S.mapState && S.mapState.barrierId
-        && progressOf(S.mapState.barrierId).shadowDefeated);
+      || !!(cfg.shadow && Number(mon) === cfg.shadow.pos && shadowDead);
     for (const fog of [].concat(fogs)) {
       objs.push({ id: fog, type: 5, val: triggerDead ? 0 : 1 });
     }
   }
-  // 本影立绘（hlboss.stand spine）：存活显形（val=1）、击败隐藏。客户端 monster_list 绑定该格
-  // 接敌（MapVO.copy 对 monster_list 只查 getNode，不要求 type=2 物件——调研 §3.2）
+  // 本影立绘（hlboss.stand spine）：本轮存活显形（val=1）、本轮击败隐藏；重进新探索重新显形可重复挑战。
+  // 客户端 monster_list 绑定该格接敌，且 openMonsterNodes(target) 会在自动寻路到其它目标时将其标记为阻挡格自动绕开。
   if (cfg.ex && cfg.ex.hlBossPos) {
-    const shadowDead = !!((S.mapState && S.mapState.barrierId && progressOf(S.mapState.barrierId).shadowDefeated));
     objs.push({ id: cfg.ex.hlBossPos, type: 7, val: shadowDead ? 0 : 1 });
   } else if (cfg.shadow && cfg.shadow.pos) {
     // 主线 11 章"？？？"影 BOSS：CfgMap 有实体怪物件（skin=签名敌模型），按普通怪 type=2 下发
-    const shadowDead = !!((S.mapState && S.mapState.barrierId && progressOf(S.mapState.barrierId).shadowDefeated));
     objs.push({ id: cfg.shadow.pos, type: 2, val: shadowDead ? 0 : 1 });
   }
   // 链外官方战斗点显式隐藏（2026-10-24，10-4 幻影怪）：客户端 MapVO.copy 只覆盖 obj_list
@@ -1304,9 +1402,17 @@ function pushMapEnter(conn, barrierId, lastId, opts = {}) {
     areas: [{ id: 0, val: 1 }, { id: 1, val: 1 }, { id: 2, val: 1 }, { id: 3, val: 1 }], // 区域全开（1040100 有 area3）
     obj_list: mapObjList(), // 存活怪全部可见/已击败隐藏/雾按进度
     trans_point: transEdges(cfg), // 跨区域传送点（含自动补的反向），喂客户端 AStar 跨 area 寻路
-    monster_list: cfg.monsterChain.map(m => ({ id: m, list: [m] }))
-      .concat(cfg.ex && cfg.ex.hlBossPos ? [{ id: cfg.ex.hlBossPos, list: [cfg.ex.hlBossPos] }] : [])
-      .concat(cfg.shadow && cfg.shadow.pos ? [{ id: cfg.shadow.pos, list: [cfg.shadow.pos] }] : []),
+    // monster_list 仅下发本轮仍存活的怪物与存活本影/影 BOSS：
+    // ① 存活本影在 monster_list 且不在 find_monster → 客户端 MapVO.openMonsterNodes(target) 自动将其标为阻挡格绕开直奔道中/BOSS；
+    // ② 已击败的怪/本影移出 monster_list，避免死格在客户端 AStar 中持续占位。
+    monster_list: (() => {
+      const deadSet = new Set((S.mapState && S.mapState.defeated) || []);
+      const shadowAlive = !isShadowDefeatedInRun();
+      const list = cfg.monsterChain.filter(m => !deadSet.has(m)).map(m => ({ id: m, list: [m] }));
+      if (shadowAlive && cfg.ex && cfg.ex.hlBossPos) list.push({ id: cfg.ex.hlBossPos, list: [cfg.ex.hlBossPos] });
+      if (shadowAlive && cfg.shadow && cfg.shadow.pos) list.push({ id: cfg.shadow.pos, list: [cfg.shadow.pos] });
+      return list;
+    })(),
     team: ids.map(formationPayload), // 全部出战编队；index=队伍号，select_team 指当前队
     select_team: lastId,
     monster_id: 0,
@@ -1460,6 +1566,7 @@ m_team_template_init_barrier_tos(conn, obj) {
   S.mapState = {
     barrierId, lastId, pos: 0, fighting: 0, zone: 0, paused: false,
     defeated: (isGlast || reset) ? [] : (prog.defeated || []).slice(),
+    shadowDefeated: false, // 每次新探索开始（含周回/撤退重进）本影/11章影BOSS均重新刷新、可重复挑战
     use_team_ids: teamIds, // 记录出战队伍，退出/撤退时据此推 reset_barrier_toc 释放队伍
     collabPaid: cfg.collab ? 1 : 0, // collab 活动关：体力已在上面 spendSortieVit 扣过（enterFight 不重复扣）
   };
@@ -1566,6 +1673,7 @@ m_map_enter_tos(conn, obj) {
     S.mapState = {
       barrierId, lastId: 1, pos: cfg.bornPos, fighting: 0, zone: 0, paused: false, // 重启后回出生分量，清空区域会被 relocate 兜底
       defeated: (progressOf(barrierId).defeated || []).slice(),
+      shadowDefeated: false,
     };
   }
   // 跨连接残留暂停自愈（二百八十六，2026-10-30 真机 19:52-19:59 实证）：pause(1) 后切后台，
@@ -1955,7 +2063,7 @@ m_fight_give_up_tos(conn, obj) {
     mvp: 0,
     star: [], gold: 0, silver: 0, role_exp: 0,
     servant_reward: [], item_reward: [], servant_exp: [],
-    kill_num: (st.enemies || []).filter(e => e.hp <= 0).length,
+    kill_num: waveKilledCount(st),
     // 放弃=战败语义：有会话就带统计（打了几回合的输出/承伤可回看）；开战即弃则全 0 行
     mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
   });
@@ -2049,7 +2157,8 @@ m_fight_skill_select_tos(conn, obj) {
     log(`[fight] 忽略重复 select（战斗已结束 over=${st.over}）`);
     return;
   }
-  if (st.enemies.length && st.enemies.every(e => e.hp <= 0)) {
+  const hasEnemyBench0 = Array.isArray(st.enemyBench) && st.enemyBench.length > 0;
+  if (st.enemies.length && st.enemies.every(e => e.hp <= 0) && !hasEnemyBench0) {
     st.over = 2; // 敌方已全灭：上一回合已结束本波（客户端应转场 start_tos 或已收结算）
     log(`[fight] 忽略重复 select（波${st.batch || 1} 敌方已全灭）`);
     return;
@@ -2065,7 +2174,7 @@ m_fight_skill_select_tos(conn, obj) {
       fight_id: fightId, copy_id: st.copyId || currentFightPoint(), result: 0,
       mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
       servant_reward: [], item_reward: [], servant_exp: [],
-      kill_num: (st.enemies || []).length,
+      kill_num: waveKilledCount(st),
       // 超回合判负也带统计：战败详情页同样亮详情按钮（CopyRewardPanel 败样式已适配）
       mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
     });
@@ -2610,12 +2719,60 @@ m_fight_skill_select_tos(conn, obj) {
   // 我方单位 期初HP−期末HP = Σ承伤 − Σ治疗(受疗口径)（调研-结算详情页.md §4.2）
   FS.settleRoundDiff(st.mvpStats, units, mvpHpBegin, mvpRoundLog);
 
-  const enemiesAllDead = aliveEnemies().length === 0;
+  // 多血条 BOSS 回合末切阶段（唤灵殿堂 P2，严格置于 settleRoundDiff 之后避免切满血污染 MVP 治疗统计）：
+  // 镜像客户端 FightLoop.checkSwitchHpEvent（TRIGGER_TIME_ROUND 后、afterRound 前），每次至多切 1 只即 break。
+  for (const u of (st.enemies || [])) {
+    if (FC.isMultiBarPending(u)) {
+      const nextHp = u.hpList.shift();
+      u.hp = nextHp;
+      u.maxHp = nextHp;
+      u.phase = (u.phase || 1) + 1;
+      const pb = u.phaseBuff;
+      if (pb) {
+        if (pb.cleanse && u.buffs) {
+          for (const k of Object.keys(u.buffs)) {
+            const bid = Number(k);
+            if (bid >= 50001 && bid <= 50007) {
+              delete u.buffs[k];
+              if (!pb.silent) {
+                roundEffects.push({
+                  trigger_count: 0, atk_servant_id: u.id, src_servant_id: u.id, tar_servant_ids: [u.id],
+                  src_type: 3, src_id: 60120, id: 60120, effect_phase: 7,
+                  change_type: 300020, change_value: [FC.encodeBuffVal(bid, 1)], remove_round: 0,
+                });
+              }
+            }
+          }
+        }
+        if (Array.isArray(pb.statUp)) {
+          for (const [prop, delta] of pb.statUp) {
+            FC.gainStat(u, prop, delta, {
+              effects: pb.silent ? null : roundEffects,
+              atkId: u.id, srcServantId: u.id, srcType: 3, srcId: 60120, phase: 7,
+            });
+          }
+        }
+        if (pb.shieldPct && pb.shieldPct > 0) {
+          u.shield = (u.shield || 0) + Math.max(1, Math.round(u.maxHp * pb.shieldPct));
+        }
+      }
+      log(`[fight] 多血条切阶段：type=${u.type}(bid=${u.bid}) → 第 ${u.phase}/${u.maxHpNum} 管血 hp=${u.hp}（余 ${u.hpList.length} 管）`);
+      break;
+    }
+  }
+
+  const hasEnemyBench = Array.isArray(st.enemyBench) && st.enemyBench.length > 0;
+  const enemiesAllDead = aliveEnemies().length === 0 && !hasEnemyBench;
   // 战败判定（二百八十二·续 G）：官方口径 = 主力+替补全灭（FormationVO.isAllDie 双查）。
   // 主力打光但备战位还有人 → 不判负，替补上位续战。
   const hasAliveBench = Array.isArray(st.benchIds) && st.benchIds.some(id => S.servants.some(x => x.id === Number(id)));
   let alliesAllDead = aliveAllies().length === 0 && !hasAliveBench;
-  log(`[fight] 波${st.batch || 1} 回合${st.round} 动作 ${fightList.length} 条；敌方余血 [${st.enemies.map(e => e.hp).join(',')}] 我方余血 [${st.allies.map(a => a.hp).join(',')}]`);
+  log(`[fight] 波${st.batch || 1} 回合${st.round} 动作 ${fightList.length} 条；敌方余血 [${st.enemies.map(e => e.hp).join(',')}]${hasEnemyBench ? `(+${st.enemyBench.length}替补)` : ''} 我方余血 [${st.allies.map(a => a.hp).join(',')}]`);
+  // 敌方替补上位：本回合有敌方阵亡且 enemyBench 非空 → 在本包内顶替进场（客户端 onBorn 播完死亡后同格生成，
+  // 既对齐原版"最多 3 敌 + 阵亡即补"，也杜绝场上 3 敌全灭但替补尚存时 checkTwoSideServant 判空误报）。
+  if (!alliesAllDead && !enemiesAllDead && hasEnemyBench && st.enemies.some(e => e && e.hp <= 0)) {
+    substituteEnemyBench(st, roundEffects);
+  }
   // 替补上位必须**在本回合发包前**完成（三百零八，2026-11-05 玩家反馈「单主力被打死时报网络问题」）：
   // 客户端 onFightLoopEnd2 的判据 `(checkResult()==RESULT_NONE or slot0==nil) and checkTwoSideServant()`
   // 里 slot0 恒 nil（该函数无形参）⇒ 是否结束这一批 100% 由 gridDic（场景里还有没有我方单位）决定，
@@ -2648,7 +2805,7 @@ m_fight_skill_select_tos(conn, obj) {
       mvp: 0,
       star: [], gold: 0, silver: 0, role_exp: 0,
       servant_reward: [], item_reward: [], servant_exp: [],
-      kill_num: (st.enemies || []).length,
+      kill_num: waveKilledCount(st),
       // 战败详情页同样有数据（CopyRewardPanel 败样式已适配；mvp=0 不亮星标）
       mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
     });
@@ -2697,7 +2854,7 @@ m_fight_skill_select_tos(conn, obj) {
   }
 },
   },
-  natureOfType: natureOfType, fightServantOf: fightServantOf, pushFightRound: pushFightRound, pushFightResult: pushFightResult, onBattleWon: onBattleWon, mapCfg: mapCfg, currentFightPoint: currentFightPoint, progressOf: progressOf, aliveMonsterNodes: aliveMonsterNodes, mapObjList: mapObjList, pushMapEnter: pushMapEnter, pushFightPrepare: pushFightPrepare, mkAllyUnit: mkAllyUnit, mkEnemyUnit: mkEnemyUnit, releaseMapSession: releaseMapSession,
+  natureOfType: natureOfType, fightServantOf: fightServantOf, pushFightRound: pushFightRound, pushFightResult: pushFightResult, onBattleWon: onBattleWon, mapCfg: mapCfg, currentFightPoint: currentFightPoint, progressOf: progressOf, aliveMonsterNodes: aliveMonsterNodes, mapObjList: mapObjList, pushMapEnter: pushMapEnter, pushFightPrepare: pushFightPrepare, mkAllyUnit: mkAllyUnit, mkEnemyUnit: mkEnemyUnit, releaseMapSession: releaseMapSession, enemyFieldLimit: enemyFieldLimit,
   // EX 挑战关（role.js 登录链 / GM / 冒烟消费）
   isExCopyId, exRemainTimes, exDailyLoginPush, exDaily, EX_COPY_MAX_TIMES, EX_DAILY_ID, EX_UNLOCK_CHAPTER, EX_BY_NORMAL,
   // 活动助战（冒烟用；生产路径只经 pushFightRound 内部调用）
@@ -2871,9 +3028,10 @@ function onBattleWon(conn, fightId, st) {
     st.silverReward = r.silver;
     if (!prog.cleared.includes(copyId)) prog.cleared.push(copyId);
     // 任务推进：cond=13「通关曜日关卡N次」（args "曜日"=任意章 / "曜日修炼" 指定章）+ cond=12 通关计数
-    advanceMissions(conn, { passLevel: '曜日', dailyCopy: cfg.dailyCopy.chapterName, kill: (st.enemies || []).length });
+    const dailyKills = waveEnemyCount(st);
+    advanceMissions(conn, { passLevel: '曜日', dailyCopy: cfg.dailyCopy.chapterName, kill: dailyKills });
     // 活动扩展事件：战斗胜利 + 击杀 + 曜日通关（act_extra.js 世界树/绫音/拼图/集结等）
-    try { require('./act_extra').actEvent(conn, 'battle', 1, null); require('./act_extra').actEvent(conn, 'kill', (st.enemies || []).length, null); require('./act_extra').actEvent(conn, 'dailyCopy', 1, null); } catch (e) { /* 忽略 */ }
+    try { require('./act_extra').actEvent(conn, 'battle', 1, null); require('./act_extra').actEvent(conn, 'kill', dailyKills, null); require('./act_extra').actEvent(conn, 'dailyCopy', 1, null); } catch (e) { /* 忽略 */ }
     require('./achievement').onBattleStats(st, cfg); // 击杀/最大单Hit（曜日引擎同源）
     saveState();
     return;
@@ -2909,7 +3067,25 @@ function onBattleWon(conn, fightId, st) {
     // 1-1 道中 suggestLv=3 -> 8 + (3 - 1) * 1.0 = 10 金币
     baseSilver = Math.max(10, Math.round(8 + (suggestLv - 1) * 1.0));
   }
-  const silverGain = baseSilver * dblMul;
+  const altarSilverMul = (altarMod.allyBuffs() && altarMod.allyBuffs().silverMul) || 0;
+  // 哥布林（1116008 / 20510 宝物收集）：携带战斗时，从战斗获取的金币增加 10%（主力/替补/阵亡均计）
+  const hasTreasureCollector = (() => {
+    if ((st.allies || []).some(u => u && (Number(u.talent) === 20510 || FC.talentOf(u.type) === 20510))) return true;
+    const tid = (st && st.teamId) || (S.mapState && S.mapState.lastId) || 0;
+    const f0 = tid ? buildFormation(tid, S.formations[tid]) : null;
+    const ids = new Set([
+      ...((st && st.benchIds) || []),
+      ...((f0 && (f0.fight_field || f0.field)) || []),
+      ...((f0 && (f0.fight_bench || f0.bench)) || []),
+    ].map(Number).filter(n => n > 0));
+    for (const sid of ids) {
+      const b = S.servants.find(x => Number(x.id) === sid);
+      if (b && CH.talentOf(b) === 20510) return true;
+    }
+    return false;
+  })();
+  const goblinSilverMul = hasTreasureCollector ? 0.10 : 0;
+  const silverGain = Math.round(baseSilver * dblMul * (1 + altarSilverMul + goblinSilverMul));
   S.roleAsset.silver += silverGain;
   st.silverReward = silverGain; // 结算面板金币展示项与实发同源（双倍时要显示翻倍后的数）
   pushAssetChange(conn);
@@ -3031,14 +3207,17 @@ function onBattleWon(conn, fightId, st) {
     log(`[ex] EX 通关计数 barrier=${barrierId} 今日=${S.exState.used}/${EX_COPY_MAX_TIMES}`);
   }
   // 影击败：链外打点 —— 不进 prog.cleared（波次 id 允许不连续）、不进 chain/击杀计数，
-  // 只记 shadowDefeated（重进图不复活）+ 显形物件隐藏推送 + 影点雾消散（11 章 fogAfter 键=影点）
+  // 本轮状态写 S.mapState.shadowDefeated（本轮回图隐藏、重开探索自动刷新可重复打），
+  // 同时留档 prog.shadowDefeated=true 作历史击败记录；推送隐藏物件 + 释放 AStar 怪格 + 影点雾消散
   if (isShadowFight) {
+    if (S.mapState) S.mapState.shadowDefeated = true;
     prog.shadowDefeated = true;
     saveState();
     const shadowPos = (cfg.ex && cfg.ex.hlBossPos) || (cfg.shadow && cfg.shadow.pos);
     const shadowObjs = [{ id: shadowPos, type: cfg.ex && cfg.ex.hlBossPos ? 7 : 2, val: 0 }];
     [].concat(cfg.fogAfter[shadowPos] || []).forEach(fog => shadowObjs.push({ id: fog, type: 5, val: 2 }));
     conn.sendToc('m_map_obj_update_toc', { objs: shadowObjs });
+    conn.sendToc('m_map_monster_update_toc', { update: [{ monster_id: shadowPos, pos_list: [], status: 0 }] });
     // ★ 接敌态必须解除（三百一十四）：影格不在 monsterChain ⇒ 下方链内击败块整段跳过，
     // S.mapState.fighting 残留影格 → m_move_dst_tos 的 `!S.mapState.fighting` 闸门把**下一只怪**
     // 的接敌整段吞掉（点怪毫无反应，玩家只能退出重进——EX 每轮 3 星必打本影 ⇒ 必现）。
@@ -3099,6 +3278,7 @@ function onBattleWon(conn, fightId, st) {
     const fogs = [].concat(cfg.fogAfter[monsterPos] || []); // 数组=同触发点多片雾（10-4）
     fogs.forEach(fog => objs.push({ id: fog, type: 5, val: 2 }));
     conn.sendToc('m_map_obj_update_toc', { objs });
+    conn.sendToc('m_map_monster_update_toc', { update: [{ monster_id: monsterPos, pos_list: [], status: 0 }] });
     conn.sendToc('m_map_fighting_monster_toc', { monster_id: 0 }); // 解除战斗态恢复小队
     pushMonsterNum(conn, barrierId); // 击败后刷新小地图右下角击杀进度（客户端有被动 handler，主动推即时更新）
     pushFindMonster(conn); // 刷新自动搜寻目标列表（死掉的要摘掉，否则自动寻敌往尸体走）
@@ -3109,14 +3289,15 @@ function onBattleWon(conn, fightId, st) {
     // 任务推进：通关指定/任意关卡 + 击败誓灵数（道中按敌人波次近似）。
     // EX 关：args 形态是"挑战模式X-X"（cfgmission cond52 实文），且要推进 cond55"任意挑战模式"
     const bId = S.mapState ? S.mapState.barrierId : 1010100;
+    const waveKills = waveEnemyCount(st);
     if (isExCopyId(bId)) {
       const exLv = `挑战模式${Math.floor(bId / 10000) % 100}-${Math.floor(bId / 100) % 100 - 10}`;
-      advanceMissions(conn, { exPassLevel: exLv, kill: (st.enemies || []).length });
+      advanceMissions(conn, { exPassLevel: exLv, kill: waveKills });
     } else {
       const lvName = `${Math.floor(bId / 10000) % 100}-${Math.floor(bId / 100) % 100}`;
-      advanceMissions(conn, { passLevel: lvName, kill: (st.enemies || []).length });
+      advanceMissions(conn, { passLevel: lvName, kill: waveKills });
     }
-    try { require('./act_extra').actEvent(conn, 'battle', 1, null); require('./act_extra').actEvent(conn, 'kill', (st.enemies || []).length, null); } catch (e) { /* 忽略 */ }
+    try { require('./act_extra').actEvent(conn, 'battle', 1, null); require('./act_extra').actEvent(conn, 'kill', waveKills, null); } catch (e) { /* 忽略 */ }
     // 挑战关卡 1706：胜利记通关 + 首通奖励（战斗本体复用当前地图点，见 m_copy_fight_tos 的捕获）
     try { require('./act_extra').settleSeventh(conn); } catch (e) { /* 忽略 */ }
     // 结社贡献不在这里给：官方口径是"每消耗 1 点体力 = 1 点本周贡献"，

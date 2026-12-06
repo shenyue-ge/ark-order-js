@@ -14,6 +14,7 @@ const CH = require('../data/chaos_data');
 const { equipBonusOf, relicBonusOf, applyEnchant } = require('../data/relic_data'); // 核心装备与圣器附加（与主线同口径）
 const FD = require('../data/faith_data');               // 信仰附加（本体套装 teamId=0）
 const ELD = require('../data/element_data');            // 元素精灵（与主线同口径）
+const ES = require('../data/enemy_skin');               // 敌方按等级进化皮（只改外观，不动塔敌 star/属性）
 const { usingSkillsOf } = require('./servant');
 const SC = require('./skill_choice');                   // 作战策略（我方自动选技介入，FC.allyChoose）
 
@@ -315,6 +316,7 @@ function buildFight(fightId, floor) {
   for (const e of T.makeWave(floor)) {
     enemies.push(mkUnit({
       id: eid++, type: e.type, level: e.level, star: e.boss ? 5 : 4,
+      skin: ES.enemySkinOf(e.type, e.level),
       side: 1, pos: (ENEMY_TILES[e.pos || 1] || ENEMY_TILES[1]).slice(),
       talent: e.talent || FC.talentOf(e.type) || 0,
     }));

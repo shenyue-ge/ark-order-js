@@ -217,19 +217,37 @@ class GameConnection {
       if (VERBOSE) {
         this.log('<= 原始帧 len:', len, 'zlib:', isZlib, 'hex:', body.slice(0, HEX_MAX).toString('hex'));
       }
-      if (body.length < 4) continue;
-      const seq = body.readInt32BE(0);
-      let payload = body.slice(4);
-      // 尝试解密（isEncrypt 默认 true；未加密帧 seq=0 且 XOR 后 131,104 开头校验失败时回退）
-      let plain = decryptXor(payload, seq);
-      if (plain.length < 2 || plain[0] !== 131) plain = payload; // 未加密
+      let seq = 0;
+      let plain = null;
       if (isZlib === 1 || isZlib === 3 || isZlib === 5) {
-        try { plain = zlib.inflateSync(plain); }
-        catch (e) {
-          this.log('!! 解压失败', e.message);
+        // 客户端 Core/Net.lua 对 >512B 上行包先 Compress()（isZlib=1）再 EncryptAndSend() 做 XOR。
+        // 不能用 plain[0]===131 判加密（压缩流首字节是 zlib 头 0x78 而非 ETF 魔数 131）：
+        // 先对 XOR 解密结果解压，失败时依次回退未加密带 seq 头（payload）与无 seq 头（body）。
+        let inflated = null;
+        if (body.length >= 4) {
+          seq = body.readInt32BE(0);
+          const payload = body.slice(4);
+          try { inflated = zlib.inflateSync(decryptXor(payload, seq)); }
+          catch (_) {
+            try { inflated = zlib.inflateSync(payload); } catch (__) {}
+          }
+        }
+        if (!inflated) {
+          try { inflated = zlib.inflateSync(body); } catch (_) {}
+        }
+        if (!inflated) {
+          this.log('!! 解压失败', `isZlib=${isZlib} len=${body.length}`);
           this.replySilentPath('解压失败');
           continue;
         }
+        plain = inflated;
+      } else {
+        if (body.length < 4) continue;
+        seq = body.readInt32BE(0);
+        const payload = body.slice(4);
+        // 尝试解密（isEncrypt 默认 true；未加密帧 seq=0 且 XOR 后 131,104 开头校验失败时回退）
+        plain = decryptXor(payload, seq);
+        if (plain.length < 2 || plain[0] !== 131) plain = payload; // 未加密
       }
       let msg = null;
       const decodeStart = Date.now();
@@ -354,4 +372,4 @@ function startGameServer(port, ctx, onReady, onListenError) {
   return server;
 }
 
-module.exports = { startGameServer, startStallWatch, stopStallWatch };
+module.exports = { startGameServer, startStallWatch, stopStallWatch, GameConnection, decryptXor, calcInterval };

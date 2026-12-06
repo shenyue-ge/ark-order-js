@@ -1800,10 +1800,10 @@ function psInstallRelicEnchantUnitsPatch()
 end
 
 -- ═══════════════════════════════════════════════════════════════════════════
--- PS-EX-COPY-TIMES（2026-11-06 三百一十四）：EX 挑战关每日次数上限 3→10（服务端同步）。
+-- PS-EX-COPY-TIMES（2026-11-06 三百一十四 3→10；2026-12-06 三百四十九 10→30）：EX 挑战关每日次数上限（服务端同步）。
 --
--- 背景（用户反馈）：困难关（EX 挑战模式）每天 3 次太少，服务端已扩到 10
---   （server/handlers/map_fight.js EX_COPY_MAX_TIMES=10）。
+-- 背景（用户反馈）：困难关（EX 挑战模式）每天 10 次太少，服务端已扩到 30
+--   （server/handlers/map_fight.js EX_COPY_MAX_TIMES=30）。
 --
 -- 为什么客户端必须补一刀：官方 CopyConst.EX_COPY_MAX_TIMES=3 有两处**调用点现读**消费——
 --   ① CopyMgr.getExCopyRemainTimes() = CopyConst.EX_COPY_MAX_TIMES - RoleMgr.getDailyTimes(20004)
@@ -1831,7 +1831,7 @@ function psInstallExCopyTimesPatch()
 	end
 
 	psExCopyTimesInstalled = true
-	CC.EX_COPY_MAX_TIMES = 10
+	CC.EX_COPY_MAX_TIMES = 30
 
 	print("PS-EX-COPY-TIMES installed max=" .. tostring(CC.EX_COPY_MAX_TIMES))
 end

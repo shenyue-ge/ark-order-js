@@ -2777,10 +2777,27 @@ function buffTotals(fameLs, enshrined, unlockedCamps) {
       sum[g.buff] = (sum[g.buff] || 0) + (BUFFS[g.buff] ? BUFFS[g.buff].val : 0);
     }
   }
-  // proIDToBuffIDDic：属性码 2-6 → buff 1-5（百分比，×(100+val)/100）；26/27 → 伤害/减伤
+  // proIDToBuffIDDic：属性码 2-6 → buff 1-5（百分比，×(100+val)/100）；26/27 → 伤害/减伤；
+  // buff 8/9 → 体力/金币上限（+100/档）；buff 10/11 → 战斗经验/金币百分比；
+  // buff 12/13/14/15 → 材料(1)/圣器(2)/核心(4)/精灵(9)背包容量（+1/档）
   const statMul = { 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 };
   for (let code = 2; code <= 6; code++) statMul[code] = (100 + (sum[code - 1] || 0)) / 100;
-  return { statMul, dmg: (sum[6] || 0) / 100, mit: (sum[7] || 0) / 100, raw: sum };
+  return {
+    statMul,
+    dmg: (sum[6] || 0) / 100,
+    mit: (sum[7] || 0) / 100,
+    vitMax: sum[8] || 0,
+    silverMax: sum[9] || 0,
+    expMul: (sum[10] || 0) / 100,
+    silverMul: (sum[11] || 0) / 100,
+    bagBonus: {
+      1: sum[12] || 0,
+      2: sum[13] || 0,
+      4: sum[14] || 0,
+      9: sum[15] || 0,
+    },
+    raw: sum,
+  };
 }
 
 module.exports = {

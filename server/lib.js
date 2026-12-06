@@ -145,6 +145,15 @@ function applyRoleExpGain(gained) {
   const r = ROLE_LEVEL.applyRoleExp(S.roleAsset.level || 1, S.roleAsset.exp || 0, gained);
   S.roleAsset.level = r.level;
   S.roleAsset.exp = r.exp;
+  // 御灵士升级赠送体力（每升 1 级 +60，连升按级数累加，不补满；由 pushRoleLevelup 统一推送上限与体力）
+  let vitGift = 0;
+  if (r.leveledUp && r.level > r.oldLevel) {
+    const V = require('./data/vit_data');
+    vitGift = (r.level - r.oldLevel) * V.LEVELUP_VIT_GIFT;
+    if (!S.roleAsset.scores) S.roleAsset.scores = {};
+    S.roleAsset.scores[V.SCORE_VIT] = Math.max(0, Math.floor(Number(S.roleAsset.scores[V.SCORE_VIT]) || 0)) + vitGift;
+  }
+  r.vitGift = vitGift;
   return r;
 }
 function pushRoleExpChange(conn) {
@@ -158,6 +167,12 @@ function pushRoleLevelup(conn) {
     next_level_exp: ROLE_LEVEL.needExpOf(S.roleAsset.level || 1),
     total_add_exp: 0, exp_type: 0,
   });
+  // 升级同步刷新顶栏体力/金币动态上限（m_dynamic_limit_toc）与升级赠送体力（m_vit_update_toc）
+  try {
+    const vit = require('./handlers/vit');
+    vit.pushLimit(conn);
+    vit.pushVit(conn);
+  } catch (e) { /* 循环依赖窗口期忽略 */ }
 }
 // GM/通用发放：落账 + 按是否升级推对应 toc（非战斗场景直接用，战斗场景按结算时序拆开调）
 function grantRoleExp(conn, gained, source) {
@@ -457,6 +472,40 @@ function grantGoods(typeId, num, conn) {
     require('./handlers/artwork').grantMat(typeId, n);
     return [];
   }
+  // 基础货币（30000000~30000004，form=2，三百四十九收口进统一出口）：
+  // 此前仅在 vit/activity/achievement 等发奖函数里各自拦截，GM 商店或其它直调 grantGoods 的路径
+  // 会把 form=2 货币塞进 S.bagGoods 变幽灵条目。客户端 GlobalData.gold = payGold + givenGold
+  //（指南 D24②），赠送水晶**只加 gold_given**（双加 gold+gold_given 会造成买 1 得 2）。
+  if (typeId === 30000000) {
+    S.roleAsset.gold_given = (Number(S.roleAsset.gold_given) || 0) + n;
+    if (conn) pushAssetChange(conn);
+    log(`[bag] 货币发放：水晶(赠送) +${n}（gold=${S.roleAsset.gold} given=${S.roleAsset.gold_given}）`);
+    return [];
+  }
+  if (typeId === 30000001) {
+    const r = applyRoleExpGain(n);
+    if (conn) {
+      pushRoleExpChange(conn);
+      if (r && r.leveledUp) pushRoleLevelup(conn);
+    }
+    log(`[bag] 货币发放：指挥官经验 +${n}（lv=${S.roleAsset.level} exp=${S.roleAsset.exp}）`);
+    return [];
+  }
+  if (typeId === 30000002) {
+    require('./handlers/vit').addVit(conn || null, n);
+    log(`[bag] 货币发放：体力 +${n}`);
+    return [];
+  }
+  if (typeId === 30000003) {
+    S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + n;
+    if (conn) pushAssetChange(conn);
+    log(`[bag] 货币发放：金币 +${n}（silver=${S.roleAsset.silver}）`);
+    return [];
+  }
+  if (typeId === 30000004) {
+    log(`[bag] 跳过非货币展示项 30000004×${n}（超出上限涂鸦返还壳）`);
+    return [];
+  }
   // 道具形态积分（form=2 + CfgScoreItem，二百八十收口进统一出口）：此前只有部分调用方
   // 先查 grantScoreItem 再落 grantGoods——GM m21_goods / 未来新发放面漏查就会把
   // 瑞旦贺霄信物这类积分道具塞进包（form=2 客户端 isToBag=false ⇒ 读数恒 0）。
@@ -575,12 +624,24 @@ function powerRelicList() {
     .map(g => ({ id: g.id, val: Number(g.level) || 1 }));
 }
 
-// 编队槽位规整：主力/备战恒 3 槽（0=空位）
-// 客户端 updateFormationInfo 按 #field 填 getMainTeam，超 3 元素会触发"主力队伍誓灵数量超过3个"报错并崩编队界面
+// 编队槽位规整：主力/备战恒 3 槽，且严格左对齐紧缩（非零誓灵连续排前、末尾补 0，去重）。
+// 客户端契约（真机 bc64 FormationSelectPanel.getTeams / BaseFormationItem.switchTeamMember 实证）：
+// 点击空位不传槽号，客户端剥离全部 0 后按 #compact + 1 计算 nth；若数组存在前导/中间 0 空洞
+// （如 [0, X, 0]），点击 1/3 号空位恒发 nth=2 覆盖 2 号位，导致 1/3 号位永无法添加、必须清空重排。
+// 且 updateFormationInfo 按 #field 填 getMainTeam，超 3 元素会触发"主力队伍誓灵数量超过3个"报错。
 function normSlots(arr) {
-  const a = Array.isArray(arr) ? arr.filter(id => Number(id) >= 0).map(Number).slice(0, 3) : [];
-  while (a.length < 3) a.push(0);
-  return a;
+  const out = [];
+  if (Array.isArray(arr)) {
+    for (const raw of arr) {
+      const n = Number(raw);
+      if (n > 0 && !out.includes(n)) {
+        out.push(n);
+        if (out.length >= 3) break;
+      }
+    }
+  }
+  while (out.length < 3) out.push(0);
+  return out;
 }
 
 // 背包容量：扩容过的用存档值；信仰背包（7，客户端无扩容入口）默认 500，其余初始 60。
@@ -592,12 +653,17 @@ function defaultBagSizeOf(type) {
 function bagSizeOf(type) {
   const t = Number(type);
   const base = Number(S.bagSizes[t]) > 0 ? Number(S.bagSizes[t]) : defaultBagSizeOf(t);
+  let bonus = 0;
   try {
     const GR = require('./handlers/grow'); // 延迟 require 解 lib↔grow 循环依赖
-    if (t === 1) return base + GR.starLv(40) * 5;
-    if (t === 2 || t === 4) return base + GR.starLv(41) * 5;
+    if (t === 1) bonus += GR.starLv(40) * 5;
+    else if (t === 2 || t === 4) bonus += GR.starLv(41) * 5;
   } catch (e) { /* 循环依赖窗口期按无加成计 */ }
-  return base;
+  try {
+    const ab = require('./handlers/altar').allyBuffs(); // 祭坛 buff 12/13/14/15：材料/圣器/核心/精灵背包容量 +1/档
+    if (ab && ab.bagBonus && ab.bagBonus[t]) bonus += Number(ab.bagBonus[t]) || 0;
+  } catch (e) { /* 循环依赖窗口期按无加成计 */ }
+  return base + bonus;
 }
 
 // 装备类分页（圣器 2 / 核心 4 / 信仰 7 / 元素 9）：客户端 BagVO.addItem/updateItem 对

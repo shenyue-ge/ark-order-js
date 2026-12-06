@@ -121,7 +121,7 @@ function simulateRun(a, runIdx) {
     if (!r) { win = false; break; }
     useVit += cost;
     rounds += r.rounds;
-    const rw = AF.battleRewards(barrier, points[i], r.kills, r.enemyNature);
+    const rw = AF.battleRewards(barrier, points[i], r.kills, r.enemyNature, teamId);
     silver += rw.silver;
     roleExp += rw.roleExp;
     for (const it of rw.items) if (Number(it.num) > 0) items.push({ type: Number(it.type), num: Number(it.num) });
@@ -237,10 +237,7 @@ function finalize(job) {
     if (rr.level !== rr.oldLevel) changes.push({ servant_id: b.id, key: CHANGE_ID_LEVEL, val: b.level });
   }
   if (changes.length) { try { pushServantChanges(conn, changes); } catch (e) { /* 忽略 */ } }
-  // 御灵士经验：grantItemRewards 已按 30000001 走了 applyRoleExpGain，这里只补推送
-  if (items.some(it => Number(it.type) === require('../data/vit_data').ITEM_ROLE_EXP)) {
-    try { pushRoleExpChange(conn); } catch (e) { /* 忽略 */ }
-  }
+  // 御灵士经验：grantItemRewards 已按 30000001 完成落账并推送 exp_change / levelup(+limit+vit)，不再重复推 exp_change
 
   // ---- 券：未跑的「次」全额退 ----
   const refundTicket = Math.max(0, Number(a.times) - finished);

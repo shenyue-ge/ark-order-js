@@ -50,19 +50,33 @@ const STARS = [
 const STAR_BY_ID = {};
 for (const s of STARS) STAR_BY_ID[s.id] = s;
 
-// 星图效果系数（宿主模块读 starLv(id) 后乘/加，见各接入点注释）
+// 星图效果系数（宿主模块读 starLv(id) / starValueOf(id, lv) 后乘/加，见各接入点注释）
+// 真机 bc64 CfgGrow.lua argsList 实证：32/33/37 的 Lv5 为跳档（900/300/3000 而非线性 750/250/2500），
+// 用 STAR_VALUE_TABLE 精确查表；保留 EFFECT 单级字段向后兼容。
+const STAR_VALUE_TABLE = {
+  32: [0, 150, 300, 450, 600, 900],    // 仓库扩建：信仰充值金币储存上限
+  33: [0, 50, 100, 150, 200, 300],     // 电容扩充：用爱发电体力储存上限
+  36: [0, 100, 200, 300, 400, 500],    // 电池包扩容：主角体力储存上限
+  37: [0, 500, 1000, 1500, 2000, 3000], // 钱包扩容：主角金币储存上限
+};
+function starValueOf(id, lv) {
+  const row = STAR_VALUE_TABLE[Number(id)];
+  if (!row) return 0;
+  const idx = Math.min(row.length - 1, Math.max(0, Math.floor(Number(lv) || 0)));
+  return row[idx];
+}
 const EFFECT = {
-  VIT_STORE_PER_LV: 100,    // 36 电池包扩容：主角体力上限 +100/级（vit.js pushLimit）
-  SILVER_STORE_PER_LV: 500, // 37 钱包扩容：主角金币上限 +500/级（vit.js pushLimit）
+  VIT_STORE_PER_LV: 100,    // 36 电池包扩容：主角体力上限 +100/级（vit.js computeLimits）
+  SILVER_STORE_PER_LV: 500, // 37 钱包扩容：主角金币上限（Lv1~5=500..2000/3000，走 STAR_VALUE_TABLE）
   BAG_MAT_PER_LV: 5,        // 40 背包扩建：材料背包(bag_type 1) +5 格/级（lib.bagSizeOf）
   BAG_RELIC_PER_LV: 5,      // 41 背包扩建II：圣器/核心背包(bag_type 2/4) +5 格/级（lib.bagSizeOf）
   EXP_MULT_PER_LV: 0.01,    // 43 专注加倍：主线/活动副本战斗誓灵经验 +1%/级（map_fight.js 结算）
   ROOM_PER_LV: 1,           // 39 房屋扩建：誓灵小屋 +1 格/级（dorm.js）
   POWER_PER_LV: 0.02,       // 44 效率提升：派遣资源 +2%/级（dorm.js 派遣奖励）
   VIT_GEN_PER_LV: 2,        // 35 加强电流：用爱发电每小时产量 +2/级（vit_data.studyEffect）
-  VIT_STORE_ADD_PER_LV: 50, // 33 电容扩充：用爱发电最大储存 +50/级
+  VIT_STORE_ADD_PER_LV: 50, // 33 电容扩充：用爱发电最大储存（Lv1~5=50..200/300，走 STAR_VALUE_TABLE）
   SILVER_GEN_PER_LV: 5,     // 34 信仰加倍：信仰充值每小时产量 +5/级
-  SILVER_STORE_ADD_PER_LV: 150, // 32 仓库扩建：信仰充值最大储存 +150/级
+  SILVER_STORE_ADD_PER_LV: 150, // 32 仓库扩建：信仰充值最大储存（Lv1~5=150..600/900，走 STAR_VALUE_TABLE）
 };
 
 // 创建化身时赠予的初始部件（CfgAvatar.inits：五类可选部件全集；客户端创建面板默认各穿第一个）
@@ -142,7 +156,7 @@ function shopDefsOf(shopId) {
 const GROW_SHOP_IDS = [34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44];
 
 module.exports = {
-  NEBULA_DIV, WEEK_LIMIT, STARS, STAR_BY_ID, EFFECT, INIT_PARTS, CHANGE_SEX_COST,
+  NEBULA_DIV, WEEK_LIMIT, STARS, STAR_BY_ID, STAR_VALUE_TABLE, starValueOf, EFFECT, INIT_PARTS, CHANGE_SEX_COST,
   SHOP_PRICE, DYE_PRICE, PART_TYPES, DYE_COLOR_TO_ITEM, DYE_ITEM_TO_COLOR,
   RANDOM_DYE_ITEM, DYE_RANDOM_COLORS, MAGIC_BOX_POOL, shopDefsOf, GROW_SHOP_IDS, goodsIdOf,
 };

@@ -20,10 +20,23 @@ const ITEM_VIT = 30000002;        // 体力（宿舍气泡/道具奖励都用这
 const ITEM_SILVER = 30000003;     // 金币
 const ERR_VIT_NOT_ENOUGH = 262006; // CfgErrorCode：体力不足（m_common_error_toc.code）
 
-// 上限：官方 = 基础值 + CfgGrow 技能36「电池包扩容」(0/100/…/500)，基础值只在官方服务端 → 本地服自定。
-// 金币上限同理（CfgGrow 技能37「钱包扩容」）。体力可超上限持有（官方错误码提到 3 倍上限）
+// 上限：基础值随御灵士等级线性增长 + CfgGrow 技能36「电池包扩容」(0/100/…/500) + 祭坛 buff 8（体力上限+100/档）；
+// 金币上限同理：基础值随等级增长 + CfgGrow 技能37「钱包扩容」(0/500/1000/1500/2000/3000) + 祭坛 buff 9（金币上限+100/档）。
+// 体力可超上限持有（官方错误码提到 3 倍上限）；御灵士每升 1 级额外赠送 LEVELUP_VIT_GIFT 体力（不补满）。
 const VIT_MAX = 1000;
+const VIT_MAX_PER_LEVEL = 50;
 const SILVER_MAX = 999999;
+const SILVER_MAX_PER_LEVEL = 5000;
+const LEVELUP_VIT_GIFT = 60;
+
+function baseVitMaxOf(level) {
+  const lv = Math.max(1, Math.floor(Number(level) || 1));
+  return VIT_MAX + (lv - 1) * VIT_MAX_PER_LEVEL;
+}
+function baseSilverMaxOf(level) {
+  const lv = Math.max(1, Math.floor(Number(level) || 1));
+  return SILVER_MAX + (lv - 1) * SILVER_MAX_PER_LEVEL;
+}
 
 // 誓灵出击体力消耗：CfgServant.costVit —— color[稀有度] = 7/8/9/10，另有两个单卡覆盖。
 // 稀有度 = typeId 左起第 3 位（客户端 Util.indexNum(typeId,5,5) 即从右数第 5 位，7 位 id 下等价）
@@ -92,5 +105,7 @@ const ITEM_MAX_USE = {}; // type_id → 单次最多使用个数
 
 module.exports = {
   SCORE_VIT, ITEM_GOLD, ITEM_ROLE_EXP, ITEM_VIT, ITEM_SILVER, ERR_VIT_NOT_ENOUGH,
-  VIT_MAX, SILVER_MAX, costVitOf, STUDY, studyEffect, VIT_BUY, ITEM_USE, ITEM_MAX_USE,
+  VIT_MAX, VIT_MAX_PER_LEVEL, SILVER_MAX, SILVER_MAX_PER_LEVEL, LEVELUP_VIT_GIFT,
+  baseVitMaxOf, baseSilverMaxOf,
+  costVitOf, STUDY, studyEffect, VIT_BUY, ITEM_USE, ITEM_MAX_USE,
 };

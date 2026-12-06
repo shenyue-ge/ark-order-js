@@ -153,6 +153,9 @@ function pushFameUpdates(conn) {
   if (!safe.length) return false;
   conn.sendToc('m_servant_type_fame_update_toc', { update: safe });
   s.fameSynced = nextSynced;
+  bustBuffCache();
+  // 名气变化可能跨过祭坛 buff 8/9（体力/金币上限）档位，即时同步顶栏动态上限
+  try { require('./vit').pushLimit(conn); } catch (e) { /* 忽略 */ }
   return true;
 }
 
@@ -186,6 +189,7 @@ const handlers = {
     pushAssetChange(conn);
     // camp 字段声明 array 实际按单对象消费——发单个 p_altar_camp
     conn.sendToc('m_altar_unlock_camp_toc', { camp: campPayload(camp) });
+    try { require('./vit').pushLimit(conn); } catch (e) { /* 忽略 */ }
     log(`[altar] 解锁阵营 camp=${camp} 名气${totalFameAllNow()}/${needFame} 金币-${needSilver}`);
   },
 
@@ -240,6 +244,7 @@ const handlers = {
     s.enshrined[type] = { camp, slot };
     saveState(); bustBuffCache();
     conn.sendToc('m_altar_servant_in_toc', { camp, slot, servant_type: type });
+    try { require('./vit').pushLimit(conn); } catch (e) { /* 忽略 */ }
     log(`[altar] 供奉 camp=${camp} slot=${slot} type=${type}`);
   },
 
@@ -257,6 +262,7 @@ const handlers = {
     delete s.enshrined[type];
     saveState(); bustBuffCache();
     conn.sendToc('m_altar_servant_out_toc', { camp, slot: at.slot, servant_type: type });
+    try { require('./vit').pushLimit(conn); } catch (e) { /* 忽略 */ }
     log(`[altar] 撤下供奉 camp=${camp} slot=${at.slot} type=${type}`);
   },
 };

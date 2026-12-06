@@ -28,14 +28,26 @@ function pushVit(conn) {
   conn.sendToc('m_vit_update_toc', { vit: getVit(), buy_time: vs().buyTime || 0 });
 }
 // 上限：两个字段必须同时给（客户端 updateVitAndMoneyMax 会拼字符串，任一为 nil 就崩）。
-// 星图基建加成：36 电池包扩容 +100/级、37 钱包扩容 +500/级（CfgGrow/vit_data 头注预告的接入点）
-function pushLimit(conn) {
-  const GROW = require('../data/grow_data').EFFECT;
+// 口径 = 等级基础上限（Lv1=1000/999999，每升 1 级 +50/+5000）+ 星图 36/37（Lv5 精确跳档）+ 祭坛 buff 8/9（+100/档）
+function computeLimits() {
+  const GD_GROW = require('../data/grow_data');
   const GR = require('./grow'); // 延迟 require 解 vit↔grow 循环依赖
-  conn.sendToc('m_dynamic_limit_toc', {
-    silver: V.SILVER_MAX + GR.starLv(37) * GROW.SILVER_STORE_PER_LV,
-    vit: V.VIT_MAX + GR.starLv(36) * GROW.VIT_STORE_PER_LV,
-  });
+  let altarVit = 0, altarSilver = 0;
+  try {
+    const ab = require('./altar').allyBuffs();
+    altarVit = Number(ab && ab.vitMax) || 0;
+    altarSilver = Number(ab && ab.silverMax) || 0;
+  } catch (e) { /* 循环依赖窗口期忽略 */ }
+  const lv = (S.roleAsset && S.roleAsset.level) || 1;
+  return {
+    silver: V.baseSilverMaxOf(lv) + GD_GROW.starValueOf(37, GR.starLv(37)) + altarSilver,
+    vit: V.baseVitMaxOf(lv) + GD_GROW.starValueOf(36, GR.starLv(36)) + altarVit,
+  };
+}
+function pushLimit(conn) {
+  const lim = computeLimits();
+  if (conn) conn.sendToc('m_dynamic_limit_toc', lim);
+  return lim;
 }
 function addVit(conn, delta) {
   setVit(getVit() + Number(delta || 0));
@@ -63,13 +75,14 @@ function checkVitReset(conn) {
 function studyPending(bdId) {
   const cfg = V.studyEffect(bdId, (S.dormState.buildings && S.dormState.buildings[bdId]) || 1);
   if (!cfg) return null;
-  const GE = require('../data/grow_data').EFFECT;
+  const GD_GROW = require('../data/grow_data');
+  const GE = GD_GROW.EFFECT;
   const GR = require('./grow'); // 延迟 require 解 vit↔grow 循环依赖
   if (bdId === 1) {
-    cfg.maxStore += GR.starLv(33) * GE.VIT_STORE_ADD_PER_LV;
+    cfg.maxStore += GD_GROW.starValueOf(33, GR.starLv(33));
     cfg.perHour += GR.starLv(35) * GE.VIT_GEN_PER_LV;
   } else if (bdId === 2) {
-    cfg.maxStore += GR.starLv(32) * GE.SILVER_STORE_ADD_PER_LV;
+    cfg.maxStore += GD_GROW.starValueOf(32, GR.starLv(32));
     cfg.perHour += GR.starLv(34) * GE.SILVER_GEN_PER_LV;
   }
   const st = vs();
@@ -93,10 +106,10 @@ function pushStudyNotify(conn, bdId) {
 function onLogin(conn) {
   checkVitReset(conn);
   pushVit(conn);
-  pushLimit(conn);
+  const lim = pushLimit(conn);
   pushStudyNotify(conn, 1);
   pushStudyNotify(conn, 2);
-  log(`[vit] 登录同步：体力 ${getVit()}/${V.VIT_MAX}，今日已买 ${vs().buyTime || 0} 次`);
+  log(`[vit] 登录同步：体力 ${getVit()}/${lim.vit}，金币上限 ${lim.silver}，今日已买 ${vs().buyTime || 0} 次`);
 }
 
 // ---- 出击扣体力 ----
@@ -162,7 +175,7 @@ function grantItemRewards(conn, rewards, times) {
     }
   }
   if (silverAdd) S.roleAsset.silver += silverAdd;
-  if (goldAdd) { S.roleAsset.gold += goldAdd; S.roleAsset.gold_given += goldAdd; }
+  if (goldAdd) { S.roleAsset.gold_given += goldAdd; } // GlobalData.gold = gold + gold_given（D24②），只加 given 防双计
   if (vitAdd) setVit(getVit() + vitAdd);
   // 道具形态积分：落 role_scores（客户端读 getScore，入包会看不到也用不了）
   for (const [sid, num] of Object.entries(scoreAdd)) L.addScore(conn, Number(sid), num);
@@ -540,6 +553,45 @@ m_item_use_tos(conn, obj) {
   if (openMysteryGift(conn, g, want)) return;
   // 皮肤道具（22001xxx，CfgItems.data 为空，背包点击「使用」激活对应皮肤并消耗道具）
   if (useSkinItem(conn, g, want, Number(obj && obj.op_type) || 0)) return;
+  // 双倍次数扩展器（31000058，CfgItems.data 为空，form=3, link=1，三百四十九）：
+  // 每消耗 1 个增加最多 10 次主线双倍持有次数（受 DOUBLE_MAX_TIMES 持有上限截断，不计入 buyUsed）。
+  if (Number(g.type_id) === 31000058) {
+    const SRH = require('./story_reward');
+    const SRD = require('../data/story_reward_data');
+    if (!SRH.doubleUnlocked()) {
+      conn.sendToc('m_common_error_toc', { code: 262010 });
+      log('[bag] 使用双倍次数扩展器(31000058)被拒：主线双倍未解锁（需通关 6-4）');
+      return;
+    }
+    const s = SRH.st();
+    const holdRoom = SRD.DOUBLE_MAX_TIMES - (Number(s.doubleTimes) || 0);
+    if (holdRoom <= 0) {
+      conn.sendToc('m_common_error_toc', { code: 262003 });
+      SRH.pushDoubleInfo(conn);
+      log(`[bag] 使用双倍次数扩展器(31000058)被拒：持有次数已达上限 ${SRD.DOUBLE_MAX_TIMES}`);
+      return;
+    }
+    const maxNeed = Math.ceil(holdRoom / 10);
+    const times = Math.min(want, Number(g.cur_num) || 0, maxNeed);
+    if (times <= 0) {
+      conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+      return;
+    }
+    const gain = Math.min(times * 10, holdRoom);
+    g.cur_num = Number(g.cur_num) - times;
+    const del = g.cur_num <= 0;
+    if (del) S.bagGoods = S.bagGoods.filter(x => x !== g);
+    s.doubleTimes = (Number(s.doubleTimes) || 0) + gain;
+    saveState();
+    pushGoodsUpdate(conn, [g], del ? 2 : 3);
+    conn.sendToc('m_item_use_toc', {
+      gid, rest: del ? 0 : g.cur_num, usenum: times,
+      type_id: 31000058, op_type: Number(obj && obj.op_type) || 0,
+    });
+    SRH.pushDoubleInfo(conn, 1);
+    log(`[bag] 使用双倍次数扩展器(31000058)×${times}：主线双倍 +${gain} → ${s.doubleTimes}/${SRD.DOUBLE_MAX_TIMES}（不占 buyUsed=${s.buyUsed}）`);
+    return;
+  }
   const rewards = V.ITEM_USE[Number(g.type_id)];
   const maxUse = V.ITEM_MAX_USE[Number(g.type_id)] || 99;
   const times = Math.min(want, Number(g.cur_num) || 0, maxUse);
@@ -580,6 +632,6 @@ m_building_reward_tos(conn, obj) {
   log(`[vit] 领取${p.cfg.name}产出 ${p.num}（${p.cfg.perHour}/时，上限 ${p.cfg.maxStore}，累计 ${Math.floor(p.elapsed / 60)} 分钟）`);
 },
   },
-  onLogin, getVit, setVit, addVit, pushVit, pushLimit, pushStudyNotify,
+  onLogin, getVit, setVit, addVit, pushVit, computeLimits, pushLimit, pushStudyNotify,
   sortieCost, spendSortieVit, checkVitReset, studyPending, grantItemRewards, grantServant, applyPanelExpand500,
 };

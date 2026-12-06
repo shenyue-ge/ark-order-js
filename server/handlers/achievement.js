@@ -147,7 +147,7 @@ function handleGet(conn, obj) {
     S.roleAsset.silver += rw.num;
     L.pushAssetChange(conn);
   } else if (rw.id === 30000000) {
-    S.roleAsset.gold += rw.num;
+    // 客户端 GlobalData.gold = payGold + givenGold（指南 D24②），赠送水晶只加 gold_given 防双计
     S.roleAsset.gold_given += rw.num;
     L.pushAssetChange(conn);
   } else if (L.grantScoreItem(conn, rw.id, rw.num)) {

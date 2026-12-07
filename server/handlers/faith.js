@@ -484,6 +484,18 @@ m_faith_summon_tos(conn, obj) {
   if (silver > 0) pushAssetChange(conn);
   if (got.length) pushGoodsUpdate(conn, got, 3);
   conn.sendToc('m_faith_summon_toc', {});
+  // 任务推进：cond 53「信仰召唤N次」（日常 10019/10020）+ cond 54「获得金色稀有度信仰」（主线 33028）
+  try {
+    const act = require('./activity');
+    act.advanceMissions(conn, { faithSummon: n });
+    act.syncStateMissions(conn);
+  } catch (e) { /* 忽略 */ }
+  // 成就推进：57001..57006 召唤信仰 N 次
+  try {
+    const achv = require('./achievement');
+    achv.addFaithSummon(n);
+    achv.pushUpdates(conn);
+  } catch (e) { /* 忽略 */ }
   log(`[faith] 召唤 x${n}（许愿卡 -${n} 抵扣券 -${Math.min(useClip, n)} 银币 -${silver}）产出 ${got.map(g => g.type_id).join(',')}`);
 },
 // ===================== 方案（plan）=====================

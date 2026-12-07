@@ -118,7 +118,7 @@
  {
   "id": 10008,
   "group": 2,
-  "num": 3,
+  "num": 1,
   "cond": 8,
   "args": "",
   "rewards": [
@@ -136,7 +136,7 @@
  {
   "id": 10009,
   "group": 2,
-  "num": 5,
+  "num": 3,
   "cond": 8,
   "args": "",
   "rewards": [
@@ -527,7 +527,7 @@
  {
   "id": 20010,
   "group": 3,
-  "num": 50,
+  "num": 10,
   "cond": 8,
   "args": "",
   "rewards": [

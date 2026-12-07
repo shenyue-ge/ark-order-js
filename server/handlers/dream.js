@@ -827,6 +827,12 @@ function onWin(conn, f) {
     if (roleR.leveledUp) pushRoleLevelup(conn);
   });
   pushInfo(conn); // 面板复位后不会重拉 info（onOpen(false) 不走 onOpenToc），必须主动推
+  // 成就：银匙之门计入 28xxx 誓灵挑战（kills/killsNature/maxHit 维持现状不计）
+  try {
+    const achv = require('./achievement');
+    achv.settleAchievementStats(f, { includeKills: false });
+    achv.pushUpdates(conn);
+  } catch (e) { /* 忽略 */ }
   log(`[dream] 第${barrier}关 胜利${firstClear ? '（首通）' : ''} → 进度 ${s.now}/${R.MAX_BARRIER} 最深 ${s.max}`
     + ` 奖励[${rewards.map(r => r.type + '×' + r.num).join(',')}]${dropType ? ' 掉落誓灵 ' + dropType : ''}`);
   S.dreamFight = null;

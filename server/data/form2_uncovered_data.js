@@ -5,8 +5,9 @@
 // ???????????????? 924 ?? GM ?????m_role_freeshop_get_goods_tos??????
 // ?????????????
 //
-// ??? EX_TICKET_IDS?60000017 / 60000021 / 60000199 ?????????
-// ???????????form=2, link=0??? GM ????????????? EX ?????? +1?
+// 特例 EX_TICKET_IDS：60000021 / 60000199 两件无归属历史活动挑战券（form=2, link=0），
+// 在 GM 商店购买时转化为 EX 挑战次数 +1；
+// ⚠️ 60000017 已还原为『晨曦之终·冥黯之始』第三章挑战券（scoreId=20，自动走 score_items 收口）。
 const SI = require('./score_items');
 const TK = require('./servant_token_data');
 const TDB = require('./title_data');
@@ -14,7 +15,26 @@ const ART = require('./artwork_data');
 const V = require('./vit_data');
 const HD = require('./head_data');
 
-const EX_TICKET_IDS = new Set([60000017, 60000021, 60000199]);
+const EX_TICKET_IDS = new Set([60000021, 60000199]);
+
+// 纪念家具道具（form=2 展示壳 → 协会真实家具 typeId + 重复折现银币）：
+// 『晨曦之终·冥黯之始』点唱机与『Do』~『Do+』八音块（真机 CfgItems × CfgHouseFurniture 实证）
+const FURNITURE_ITEM_MAP = {
+  45000005: { furId: 200007, dupSilver: 2000, name: '点唱机' },
+  45000006: { furId: 200008, dupSilver: 1000, name: '『Do』' },
+  45000007: { furId: 200009, dupSilver: 1000, name: '『Re』' },
+  45000008: { furId: 200010, dupSilver: 1000, name: '『Mi』' },
+  45000009: { furId: 200011, dupSilver: 1000, name: '『Fa』' },
+  45000010: { furId: 200012, dupSilver: 1000, name: '『So』' },
+  45000011: { furId: 200013, dupSilver: 1000, name: '『Ra』' },
+  45000012: { furId: 200014, dupSilver: 1000, name: '『Si』' },
+  45000013: { furId: 200015, dupSilver: 1000, name: '『Do+』' },
+};
+
+// 协会主题解锁道具（form=2 展示壳 → dorm.js THEMES 主题 ID + 重复折现银币）
+const THEME_ITEM_MAP = {
+  40000002: { themeId: 4, dupSilver: 3000, name: '大河的馈赠' },
+};
 
 // 25/40/42/45/46/47 ???? CfgItems ? 100% ? form=2???? form=1/3 ???
 const PURE_FORM2_PREFIXES = new Set([25, 40, 42, 45, 46, 47]);
@@ -47,6 +67,8 @@ function isCoveredForm2(typeId) {
     || TDB.isTitleBox(id)
     || ART.isArtworkMat(id)
     || HD.isFrameItem(id)
+    || !!FURNITURE_ITEM_MAP[id]
+    || !!THEME_ITEM_MAP[id]
     || !!V.ITEM_USE[id];
 }
 
@@ -59,6 +81,8 @@ function isUncoveredForm2(typeId) {
 
 module.exports = {
   EX_TICKET_IDS,
+  FURNITURE_ITEM_MAP,
+  THEME_ITEM_MAP,
   PURE_FORM2_PREFIXES,
   MIXED_UNCOVERED_FORM2,
   isExTicket,

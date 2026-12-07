@@ -86,7 +86,11 @@ function pushFeelingChanges(conn, briefs) {
     changes.push({ servant_id: b.id, key: CHANGE_ID_FEELING, val: R.feelingOf(b) });
     changes.push({ servant_id: b.id, key: CHANGE_ID_SATISFACTION, val: Number(b.satisfaction) || 0 });
   }
-  if (changes.length) pushServantChanges(conn, changes);
+  if (changes.length) {
+    pushServantChanges(conn, changes);
+    // 任务对账：cond 27「拥有1个100羁绊值的誓灵」（主线 32031）
+    try { require('./activity').syncStateMissions(conn); } catch (e) { /* 忽略 */ }
+  }
 }
 
 // ---- 战斗涨羁绊（map_fight 在主线整关通关时调用）----

@@ -629,6 +629,9 @@ m_building_reward_tos(conn, obj) {
   conn.sendToc('m_building_reward_toc', { bd_id: bdId, rewards: [{ type: p.cfg.item, num: p.num }] });
   if (p.cfg.item === V.ITEM_VIT) pushVit(conn); else pushAssetChange(conn);
   pushStudyNotify(conn, bdId); // 领完气泡清空
+  // 任务推进：cond 19「从协会领取一次体力/金币」（日常 10016/10017）
+  const collectTag = p.cfg.item === V.ITEM_VIT ? '体力' : (p.cfg.item === V.ITEM_SILVER ? '金币' : '');
+  if (collectTag) try { require('./activity').advanceMissions(conn, { dormCollect: collectTag }); } catch (e) { /* 忽略 */ }
   log(`[vit] 领取${p.cfg.name}产出 ${p.num}（${p.cfg.perHour}/时，上限 ${p.cfg.maxStore}，累计 ${Math.floor(p.elapsed / 60)} 分钟）`);
 },
   },

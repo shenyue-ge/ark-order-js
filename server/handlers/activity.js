@@ -67,6 +67,12 @@ const ACT_OPEN = [
   //    ——主线页左侧「银匙之门」入口按钮的显隐唯一判据。不下发 → 按钮永久隐藏（二百九十九，
   //    与 1041 信仰开关同族 H7）。5-4 进度门由按钮自身的 spDreamLock 锁标承担，与活动开关无关。
   { id: 1013, state: 2 }, // 银匙之门（幻梦战入口开关；actKind=0 纯开关，见上）
+  // ⭐ 1571/1572/1573/1574「晨曦之终·冥黯之始」二复刻全三章+宝藏活动开关（actKind=0 无 viewClass，
+  //    不进主页 banner 列表，驱动 CopyMainLineView/CopyActivityPanel/MazeModule 入口与全章开放）。
+  { id: 1571, state: 2 }, // 晨曦之终·冥黯之始 第一章（圣域提米诺斯；actKind=0 纯开关）
+  { id: 1572, state: 2 }, // 晨曦之终·冥黯之始 第二章（夕暮之径；actKind=0 纯开关）
+  { id: 1573, state: 2 }, // 晨曦之终·冥黯之始 第三章（冥黯之始；actKind=0 纯开关）
+  { id: 1574, state: 2 }, // 晨曦之终·冥黯之始 奥西里斯的宝藏（actKind=0 纯开关）
   // ---- 2026-09-12 活动批量扩展（handlers/act_extra.js；入口机制见工作日志：
   //      主页 banner=showActvitys.allActs 任一下发即亮；活动面板左侧列表=全部已下发活动，不按 kind 过滤）----
   // 注：仍不下发——1077 星象馆/1674 刮刮乐（CookDimension VO 链深）/邀请族/hololive 1151（调研成本高，待后续）；1361 见下方说明
@@ -300,23 +306,83 @@ const ACTIVITY_CHESTS = [
   { num: 100, rewards: [[30000000, 10], [30000002, 50], [30000003, 200]] },
 ];
 
+// 状态型任务对账（真相源驱动，口径 ①：直接按当前真实状态同步，绕开只增不减的 bump）：
+//   cond 20（主线 37 条 32000..32037）：御灵士等级达到 {0} 级 → Number(S.roleAsset.level) || 1
+//   cond 27（主线 32031）：拥有 {0} 个 {1} 羁绊值的誓灵 → feeling_rules.feelingOf(b) >= Number(m.args)
+//   cond 54（主线 33028）：获得 {0} 个金色稀有度信仰 → 单调不减，查背包与已装备（faith_data color === 5）
+//   cond 23（周常 20012/20016）：通关无限领域第 {0} 层 → 仅当 towerState.weekKey === 本周 weekKey 时取 weekMax
+// 挂载点：登录 1200ms / m_mission_list_tos / m_mission_complete_tos 入口 / pushRoleLevelup / 羁绊·信仰·塔变更点
+function syncStateMissions(conn, opts) {
+  checkMissionReset();
+  const changed = [];
+  const roleLv = Math.max(1, Number((S.roleAsset && S.roleAsset.level) || 1));
+  const curWeek = weekKey(Date.now());
+  const ts = S.towerState;
+  const towerWeekMax = (ts && ts.weekKey === curWeek) ? (Number(ts.weekMax) || 0) : 0;
+  let feelRules = null;
+  let goldFaithCache = null;
+  const countGoldFaith = () => {
+    if (goldFaithCache != null) return goldFaithCache;
+    const FD = require('../data/faith_data');
+    let n = 0;
+    for (const g of (S.bagGoods || [])) {
+      const tid = Number(g && g.type_id) || 0;
+      if (FD.isFaithType(tid) && (FD.infoOfType(tid) || {}).color === 5) n += 1;
+    }
+    goldFaithCache = n;
+    return n;
+  };
+  const setCounter = (m, val) => {
+    const next = Math.max(0, Math.min(m.num, val));
+    const prev = S.missionState.counters[m.id] || 0;
+    if (next !== prev) {
+      S.missionState.counters[m.id] = next;
+      changed.push(m);
+    }
+  };
+  for (const m of MISSIONS) {
+    if (m.collab || S.missionState.claimed.includes(m.id)) continue;
+    if (m.cond === 20) {
+      setCounter(m, roleLv);
+    } else if (m.cond === 27) {
+      if (!feelRules) feelRules = require('../data/feeling_rules');
+      const need = Number(m.args) || 100;
+      let cnt = 0;
+      for (const b of (S.servants || [])) {
+        if (feelRules.feelingOf(b) >= need) cnt += 1;
+      }
+      setCounter(m, cnt);
+    } else if (m.cond === 54) {
+      const prev = S.missionState.counters[m.id] || 0;
+      setCounter(m, Math.max(prev, countGoldFaith()));
+    } else if (m.cond === 23) {
+      setCounter(m, towerWeekMax);
+    }
+  }
+  if (changed.length) {
+    saveState();
+    if (conn && !(opts && opts.silent)) {
+      conn.sendToc('m_mission_update_toc', { list: changed.map(missionP) });
+    }
+    log(`[mission] 状态对账更新 ${changed.length} 项：${changed.slice(0, 5).map(m => `${m.id}=${S.missionState.counters[m.id]}/${m.num}`).join(' ')}${changed.length > 5 ? ' …' : ''}`);
+  }
+  return changed;
+}
+
 // 任务进度推进。事件→condType 映射（CfgMission.conditionTip，**1 基**，MissionVO 直接用 condType 索引）：
 //   passLevel="X-X"/任意通关→51/52（通关指定关卡，args 精确匹配）/12（通关N次）
 //   dailyCopy="修炼|进化|圣器"→13（通关曜日关卡N次；args 为 "曜日"=任意章 或 "曜日修炼" 指定章）
-//   login=true→20（累计登录天数，按日去重）；dispatch=true→8（远征派遣）；
+//   dispatch=true→9（远征室派遣；⚠️ 8 是神迹演武，此前接反）；
+//   energyCeil=n→6（能源上限提升）；summonCount=n→7（誓灵召唤）；oathbreak=n→14（誓约破除）；
 //   trainCount=n→16（进行 N 次誓灵训练）；breakCount=n→17（进行 N 次誓灵突破）；
-//   kill=n→5/25（击败誓灵）。
-//
-// ⚠️ 16/17 曾经接反（突破被记成 16）。conditionTip 原文：
-//   [16]="进行{0}次誓灵训练" / [17]="进行{0}次誓灵突破" ⇒ 训练=16、突破=17。
-//   受影响任务：日常 10013（训练 2 次）、周常 20008（训练 20 次）、周常 20009（突破 1 次，此前永远拿不到）。
-//   另注：cond 16 还有 collab 侧任务（60005/55005），它们带 `collab:1` 标记，只走下方 collab 分支，
-//   通用分支排除，避免一次训练被计两遍。
-//   变更后推 m_mission_update_toc（客户端按 p_mission 形状消费）
+//   weeklyMissionClaim=n→18（完成 N 个周常任务）；dormCollect="体力|金币"→19（从协会领取）；
+//   faithSummon=n→53（信仰召唤）；gainServant=n→66（获得誓灵）；kill=n→5/25（击败誓灵）。
+//   ⚠️ cond 20 是「御灵士等级达到{0}级」而非累计登录（[22] 才是累计登录），已迁至 syncStateMissions 真相源对账。
+//   ⚠️ 双向隔离：通用分支一律 `&& !m.collab`，collab 分支一律 `ev.collab && m.collab`，防跨界双计。
 function advanceMissions(conn, ev) {
   checkMissionReset(); // 登录/事件入口顺带做周期重置（幂等）
   const changed = [];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay(Date.now());
   const bump = (m, val) => {
     const cur = Math.min(m.num, Math.max(S.missionState.counters[m.id] || 0, val));
     if (cur !== (S.missionState.counters[m.id] || 0)) {
@@ -326,65 +392,80 @@ function advanceMissions(conn, ev) {
   };
   for (const m of MISSIONS) {
     if (S.missionState.claimed.includes(m.id)) continue;
-    if (ev.passLevel != null) {
-      if ((m.cond === 51 || m.cond === 52) && (m.args === ev.passLevel || m.args === '任意')) {
-        bump(m, m.num);
-      } else if (m.cond === 12) {
+    if (!m.collab) {
+      if (ev.passLevel != null) {
+        if ((m.cond === 51 || m.cond === 52) && (m.args === ev.passLevel || m.args === '任意')) {
+          bump(m, m.num);
+        } else if (m.cond === 12) {
+          bump(m, (S.missionState.counters[m.id] || 0) + 1);
+        }
+      }
+      if (ev.exPassLevel != null) {
+        // 主线 EX 挑战关（挑战模式X-X）：cond52 args 精确匹配（missions_data 33000~33006"挑战模式3-4"…）；
+        // cond55"任意挑战模式"（20014/20015，num=9 次）按参与次数 +1；cond12 通关 N 次同步 +1
+        if ((m.cond === 51 || m.cond === 52) && (m.args === ev.exPassLevel || m.args === '任意')) {
+          bump(m, m.num);
+        } else if (m.cond === 55 && m.args === '任意挑战模式') {
+          bump(m, (S.missionState.counters[m.id] || 0) + 1);
+        } else if (m.cond === 12) {
+          bump(m, (S.missionState.counters[m.id] || 0) + 1);
+        }
+      }
+      if (ev.dailyCopy && m.cond === 13 && (m.args === '曜日' || m.args === '曜日' + ev.dailyCopy)) {
         bump(m, (S.missionState.counters[m.id] || 0) + 1);
       }
-    }
-    if (ev.exPassLevel != null) {
-      // 主线 EX 挑战关（挑战模式X-X）：cond52 args 精确匹配（missions_data 33000~33006"挑战模式3-4"…）；
-      // cond55"任意挑战模式"（20014/20015，num=9 次）按参与次数 +1；cond12 通关 N 次同步 +1
-      if ((m.cond === 51 || m.cond === 52) && (m.args === ev.exPassLevel || m.args === '任意')) {
-        bump(m, m.num);
-      } else if (m.cond === 55 && m.args === '任意挑战模式') {
-        bump(m, (S.missionState.counters[m.id] || 0) + 1);
-      } else if (m.cond === 12) {
+      if (ev.dispatch && m.cond === 9) {
+        // 完成 N 次远征室派遣（CfgMission.conditionTip[9]）——日常 10010/10011、周常 20004
         bump(m, (S.missionState.counters[m.id] || 0) + 1);
       }
-    }
-    if (ev.dailyCopy && m.cond === 13 && (m.args === '曜日' || m.args === '曜日' + ev.dailyCopy)) {
-      bump(m, (S.missionState.counters[m.id] || 0) + 1);
-    }
-    if (ev.login && m.cond === 20 && S.missionState.lastLoginDay !== today) {
-      bump(m, (S.missionState.counters[m.id] || 0) + 1);
-    }
-    if (ev.dispatch && m.cond === 8) {
-      bump(m, (S.missionState.counters[m.id] || 0) + 1);
-    }
-    if (ev.breakCount && m.cond === 17 && !m.collab) {
-      // 进行 N 次誓灵突破（CfgMission.conditionTip[17]）——日常 20009 周常
-      bump(m, (S.missionState.counters[m.id] || 0) + ev.breakCount);
-    }
-    if (ev.trainCount && m.cond === 16 && !m.collab) {
-      // 进行 N 次誓灵训练（CfgMission.conditionTip[16]）——日常 10013 / 周常 20008。
-      // 排除活动任务 60005/55005（`!m.collab`），它们由 collab 分支单独推进。
-      bump(m, (S.missionState.counters[m.id] || 0) + ev.trainCount);
-    }
-    if (ev.gainServant && m.cond === 66) {
-      // 通过战斗或召唤获得誓灵N名（CfgMission.conditionTip[66]）
-      bump(m, (S.missionState.counters[m.id] || 0) + ev.gainServant);
-    }
-    if (ev.summonCount && m.cond === 7) {
-      // 进行N次誓灵召唤（友情池亦可）——日常 10006 / 周常 20002（CfgMission.conditionTip[7]）
-      bump(m, (S.missionState.counters[m.id] || 0) + ev.summonCount);
-    }
-    if (ev.kill && (m.cond === 5 || (m.cond === 25 && !m.collab))) {
-      // cond 25 通用语义=击败誓灵（193 张旧表无此 cond）；collab 的 25=训练员击杀走下方专用分支，
-      // 必须排除（普通关击杀不该推进"击败N名训练员"）
-      bump(m, (S.missionState.counters[m.id] || 0) + ev.kill);
+      if (ev.energyCeil && m.cond === 6) {
+        // 进行 N 次能源上限提升（CfgMission.conditionTip[6]）——日常 10012、周常 20007
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.energyCeil);
+      }
+      if (ev.oathbreak && m.cond === 14) {
+        // 进行 N 次誓约破除（CfgMission.conditionTip[14]）——日常 10007、周常 20003
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.oathbreak);
+      }
+      if (ev.breakCount && m.cond === 17) {
+        // 进行 N 次誓灵突破（CfgMission.conditionTip[17]）——周常 20009
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.breakCount);
+      }
+      if (ev.trainCount && m.cond === 16) {
+        // 进行 N 次誓灵训练（CfgMission.conditionTip[16]）——日常 10013 / 周常 20008
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.trainCount);
+      }
+      if (ev.weeklyMissionClaim && m.cond === 18 && m.args === '周常') {
+        // 完成 N 个周常任务（CfgMission.conditionTip[18]）——周常 20011
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.weeklyMissionClaim);
+      }
+      if (ev.dormCollect && m.cond === 19 && m.args === ev.dormCollect) {
+        // 从协会领取一次体力/金币（CfgMission.conditionTip[19]）——日常 10016/10017
+        bump(m, (S.missionState.counters[m.id] || 0) + 1);
+      }
+      if (ev.faithSummon && m.cond === 53) {
+        // 信仰召唤 N 次（CfgMission.conditionTip[53]）——日常 10019/10020
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.faithSummon);
+      }
+      if (ev.gainServant && m.cond === 66) {
+        // 通过战斗或召唤获得誓灵N名（CfgMission.conditionTip[66]）
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.gainServant);
+      }
+      if (ev.summonCount && m.cond === 7) {
+        // 进行N次誓灵召唤（友情池亦可）——日常 10006 / 周常 20002（CfgMission.conditionTip[7]）
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.summonCount);
+      }
+      if (ev.kill && (m.cond === 5 || m.cond === 25)) {
+        // cond 25 通用语义=击败誓灵（193 张旧表无此 cond）；collab 的 25=训练员击杀走下方专用分支
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.kill);
+      }
+      if (ev.miracle && m.cond === 8) {
+        // 进行 N 次神迹演武（CfgMission.conditionTip[8]）——日常 10008/10009、周常 20010（与 collabMiracle 双向隔离防双计）
+        bump(m, (S.missionState.counters[m.id] || 0) + ev.miracle);
+      }
     }
     // ---- collab 三活动任务扩展（data/collab_data.js：60000-60017 苍色 / 55000-55007 星象馆）----
-    // cond 语义（按 CfgMission group4 各期 args 反推）：25=击杀训练员(args 精确/任意)、26=究极试炼评级、
-    // 68=活动签到、69=完成4个活动日常、70=消耗金币、16=誓灵训练、14=誓约破除、8=神迹演武、9=远征派遣、
-    // 7=召唤（与通用分支的 7/16 语义不冲突：collab 事件只进本分支，不传 kill/passLevel 等通用键）
-    //
-    // ⚠️ cond16 是本族里**唯一同时存在通用任务和活动任务**的编号（通用：日常 10013 / 周常 20008；
-    //   活动：60005 苍色 / 55005 星象馆）。所以这一条必须加 `&& m.collab`——否则一次训练会把
-    //   通用任务也一起 +1，再叠加训练 handler 新推的 trainCount 就是**一次训练计两遍**
-    //   （2026-10-23 冒烟实测 10013=2/2，改后 1/2）。其余 cond 在通用表里没有同号任务，保持原样。
-    if (ev.collab) {
+    // 严格加 `&& m.collab` 双向隔离：避免 collabDispatch/collabSummon/collabOathbreak 反向泄漏到通用任务造成双计
+    if (ev.collab && m.collab) {
       if (ev.collabKillTrainers && m.cond === 25) {
         const kinds = ev.collabKillTrainers;
         const n = m.args === '任意训练员'
@@ -399,7 +480,7 @@ function advanceMissions(conn, ev) {
       if (ev.planSign && m.cond === 68) bump(m, 1);
       if (ev.planDailyDone && m.cond === 69) bump(m, (S.missionState.counters[m.id] || 0) + 1);
       if (ev.silverSpent && m.cond === 70) bump(m, (S.missionState.counters[m.id] || 0) + ev.silverSpent);
-      if (ev.collabTrain && m.cond === 16 && m.collab) bump(m, (S.missionState.counters[m.id] || 0) + ev.collabTrain);
+      if (ev.collabTrain && m.cond === 16) bump(m, (S.missionState.counters[m.id] || 0) + ev.collabTrain);
       if (ev.collabOathbreak && m.cond === 14) bump(m, (S.missionState.counters[m.id] || 0) + ev.collabOathbreak);
       if (ev.collabMiracle && m.cond === 8) bump(m, (S.missionState.counters[m.id] || 0) + ev.collabMiracle);
       if (ev.collabDispatch && m.cond === 9) bump(m, (S.missionState.counters[m.id] || 0) + ev.collabDispatch);
@@ -1459,7 +1540,7 @@ m_theatre_play_tos(conn, obj) {
 },
 // ---- 任务系统（主线/日常/周常；定义全在客户端 CfgMission，服务端只回 id+进度）----
 m_mission_list_tos(conn) {
-  checkMissionReset();
+  syncStateMissions(conn, { silent: true });
   conn.sendToc('m_mission_list_toc', {
     list: MISSIONS
       .filter(m => !S.missionState.claimed.includes(m.id))
@@ -1484,12 +1565,14 @@ m_mission_list_tos(conn) {
 // 被拒（任务不存在/已领/进度不足）**不能**回本协议：客户端 `MissionMgr.getReward(id)`
 // 会把它当成功本地移除 → "任务消失但奖励没到手"（D11 同类静默失败）。回通用包解除等待即可。
 m_mission_complete_tos(conn, obj) {
+  syncStateMissions(conn, { silent: true });
   const id = Number((obj && obj.id) || 0);
   const type = Number((obj && obj.type) || 0);
   // opts.noPopup：批量领取时只收集弹窗条目，整组在循环外合并成一条 type=1 推送。
   // 客户端每收到一次 type=1 且 needShowReward 就 openGetItemsPanel 一次（BagModule 实证），
   // 而本地 removeAllFinishMission 自身不弹任何窗——逐任务推送 = 领 44 个任务弹 44 个窗
   //（二百八十四用户实测症状①）。合并按 type_id 累加 cur_num，弹窗一行一个道具。
+  let weeklyClaimed = 0;
   const claimOne = (m, opts) => {
     const pops = grantMissionRewards(conn, m.rewards || [], opts);
     S.missionState.claimed.push(m.id);
@@ -1497,6 +1580,7 @@ m_mission_complete_tos(conn, obj) {
       S.missionState.dailyActivity += m.activity || 0;
       log(`[mission] 活跃度 +${m.activity || 0} → ${S.missionState.dailyActivity}`);
     }
+    if (m.group === 3 && m.cond !== 18 && !m.collab) weeklyClaimed += 1;
     // cond 69"完成{0}个活动日常(签到除外)"——签到任务(55000,cond 68)的领取不推进 55001
     if (m.group === 2 && m.cond !== 68) { try { require('./act_extra').actEvent(conn, 'daily', 1, null); } catch (e) { /* 忽略 */ } }
     require('./achievement').addMissionClaim(m.group); // 成就 35xxx/36xxx 日常/周常完成次数
@@ -1525,6 +1609,7 @@ m_mission_complete_tos(conn, obj) {
     // 整组一次弹窗（ currencies/积分/体力条目也在内，见 grantMissionRewards 头注）
     if (byType.size) pushGoodsUpdate(conn, [...byType.values()], 1);
     conn.sendToc('m_mission_complete_toc', { id: 0, type, activity: S.missionState.dailyActivity });
+    if (weeklyClaimed > 0) advanceMissions(conn, { weeklyMissionClaim: weeklyClaimed });
     return;
   }
   const m = MISSIONS.find(x => x.id === id);
@@ -1534,6 +1619,7 @@ m_mission_complete_tos(conn, obj) {
     saveState();
     log(`[mission] 领取任务 ${id}（group=${m.group}），奖励 ${JSON.stringify(m.rewards)}`);
     conn.sendToc('m_mission_complete_toc', { id, type, activity: S.missionState.dailyActivity });
+    if (weeklyClaimed > 0) advanceMissions(conn, { weeklyMissionClaim: weeklyClaimed });
     return;
   }
   log(`[mission] 领取被拒 id=${id} type=${type}（${!m ? '任务不存在'
@@ -1557,7 +1643,7 @@ m_trigger_mission_tos(conn, obj) {
   conn.sendToc('m_trigger_mission_toc', defaultFill('m_trigger_mission_toc'));
 },
   },
-  playedTheaters: playedTheaters, advanceMissions: advanceMissions, grantMissionRewards: grantMissionRewards, settleMusicGame: settleMusicGame,
+  playedTheaters: playedTheaters, advanceMissions: advanceMissions, syncStateMissions: syncStateMissions, checkMissionReset: checkMissionReset, grantMissionRewards: grantMissionRewards, settleMusicGame: settleMusicGame,
   CANDY_RARE_CONFIGS: CANDY_RARE_CONFIGS, CANDY_COMMON_POOL: CANDY_COMMON_POOL, // 糖果池镜像（smoke_candy 配置断言）
   ACTIVITY_CHESTS, // 活跃度宝箱官方原样镜像（smoke_dead_box_substitute 断言转换收口在 grantGoods 而非表上）
   ACT_OPEN: ACT_OPEN, pushRoleActs: pushRoleActs, // 供 act_extra/collab 判断活动是否下发（客户端 isOpenAct=false 时 getStarDreamPermitInfo 返回 nil）

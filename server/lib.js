@@ -173,6 +173,10 @@ function pushRoleLevelup(conn) {
     vit.pushLimit(conn);
     vit.pushVit(conn);
   } catch (e) { /* 循环依赖窗口期忽略 */ }
+  // 升级同步刷新主线御灵士等级任务（cond 20），保证升级当轮即时出现可领红点
+  try {
+    require('./handlers/activity').syncStateMissions(conn);
+  } catch (e) { /* 循环依赖窗口期忽略 */ }
 }
 // GM/通用发放：落账 + 按是否升级推对应 toc（非战斗场景直接用，战斗场景按结算时序拆开调）
 function grantRoleExp(conn, gained, source) {
@@ -524,6 +528,54 @@ function grantGoods(typeId, num, conn) {
     require('./handlers/avatar').grantFrame(conn, typeId, n);
     return [];
   }
+  // 纪念家具道具（45000005..13，form=2 展示壳，晨曦之终 P0 收口）：转 dorm.grantFurniture 入协会仓库，
+  // 重复获得按 CfgItems.desc 自动折现 2000/1000 金币，杜绝入包变死道具。
+  const F2 = require('./data/form2_uncovered_data');
+  const furMap = F2.FURNITURE_ITEM_MAP && F2.FURNITURE_ITEM_MAP[typeId];
+  if (furMap) {
+    const DORM = require('./handlers/dorm');
+    const FUR_META = require('./data/dorm_furniture_data').FURNITURE[furMap.furId] || {};
+    const maxNum = Number(FUR_META.maxNum) || 1;
+    let dupCount = 0;
+    for (let i = 0; i < n; i++) {
+      const inWh = Number((S.dormState && S.dormState.warehouse && S.dormState.warehouse[furMap.furId]) || 0);
+      const placed = ((S.dormState && S.dormState.furnitures) || []).filter(f => Number(f.type_id) === furMap.furId).length;
+      if (inWh + placed < maxNum) {
+        DORM.grantFurniture(conn || null, furMap.furId, 1);
+      } else {
+        dupCount++;
+      }
+    }
+    if (dupCount > 0) {
+      const silverGain = dupCount * (furMap.dupSilver || 1000);
+      S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + silverGain;
+      if (conn) pushAssetChange(conn);
+      log(`[bag] 纪念家具道具 ${typeId}（${furMap.name}）重复×${dupCount} → 折金币 +${silverGain}`);
+    }
+    return [];
+  }
+  // 协会主题解锁道具（40000002 大河的馈赠，form=2 展示壳）：已解锁或包内已持有时重复折 3000 金币，
+  // 首次保留入 S.bagGoods 供 dorm.themeOwnedItem 置 THEME_CAN_UNLOCK(1) 解锁。
+  const thMap = F2.THEME_ITEM_MAP && F2.THEME_ITEM_MAP[typeId];
+  if (thMap) {
+    const unlocked = S.dormState && S.dormState.themes && Number(S.dormState.themes[thMap.themeId]) === 1;
+    const hasInBag = S.bagGoods.some(g => Number(g.type_id) === typeId && Number(g.cur_num) > 0);
+    let needInsert = !unlocked && !hasInBag;
+    const dupCount = needInsert ? (n - 1) : n;
+    if (needInsert) {
+      const g = { id: S.nextGoodsId++, type_id: typeId, cur_num: 1, bag_type: bagTypeOf(typeId) };
+      S.bagGoods.push(g);
+      changed.push(g);
+      log(`[bag] 协会主题道具 ${typeId}（${thMap.name}）首次入档，可在协会主题页解锁`);
+    }
+    if (dupCount > 0) {
+      const silverGain = dupCount * (thMap.dupSilver || 3000);
+      S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + silverGain;
+      if (conn) pushAssetChange(conn);
+      log(`[bag] 协会主题道具 ${typeId}（${thMap.name}）重复×${dupCount} → 折金币 +${silverGain}`);
+    }
+    return changed;
+  }
   const RD = require('./data/relic_data');
   const FD = require('./data/faith_data');
   if (RD.isRelicType(typeId) || RD.isCoreType(typeId)) {
@@ -744,8 +796,9 @@ const FUNC_UNLOCK = {
   // 入口=副本→每日副本→曜日副本 MaterialsBanner，CopyPvpEnterItem 按 isFuncOpen(4) 判定。
   // 进化章是誓灵进化材料的产出口，见 handlers/daily_copy.js）
   1030200: [21], // 通关3-2 → 天空方舟（GuideConst.FUNC_ID_ARK=21，funcOpenGuide 三条均"通关3-2后开启"；入口=协会主页 Banner05）
-  1030100: [10], // 通关3-1 → 灵契召唤（GuideConst.FUNC_ID_AFFINITY=10，funcOpenGuide"通关3-1后开启"；
-  // SummonModule.gotoOpenPanel 按 isFuncOpen(10) 拦"未开启灵契召唤~"；玩家当前进度已达标）
+  1030100: [9, 10], // 通关3-1 → 唤灵殿堂面板（9：Core/LinkManager.lua CopyDarePanel=9，GuideConst 未命名，
+  // 缺 9 会导致入口卡放行、m_dare_info_toc 下发后 openDarePanel() 被 LinkManager 拦截并弹 CfgGuide "通关3-1后开启"）
+  // + 唤灵殿堂入口卡与灵契召唤（10：GuideConst.FUNC_ID_AFFINITY=10，CopyPvpEnterItem / SummonModule.gotoOpenPanel）
   1030400: [26], // 通关3-4 → 祭坛（CfgDorm.choiceInfo Banner06 funcID=26 notOpenTip"通关主线3-4后开启"；
   // 解锁条件不在 CfgGuide.funcOpenGuide 里，直接写在 banner 配置上，DormChoiceItem 按 isFuncOpen(26) 判定）
   1050400: [16, 17], // 通关5-4 → 银匙之门与暗噬（功能16/17）

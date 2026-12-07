@@ -112,6 +112,13 @@ function simulateRun(a, runIdx) {
   let silver = 0, roleExp = 0, useVit = 0, rounds = 0;
   let win = true;
   let record = null;
+  // 成就纯内存聚合（simulateRun 严守不碰存档，由 finalize 一次性落盘）
+  const cfg = require('../data/map_configs').MAP_CONFIGS[barrier];
+  const bossPoint = Number(cfg && cfg.bossPoint) || 0;
+  let killsTotal = 0, maxHit = 0, bossCleared = false, bossTeamId = teamIds[0] || 1;
+  const killNature = {};
+  const achvChallenge = {};
+  const CHALLENGE_MAX_AIDS = new Set([28001, 28016]);
 
   for (let i = 0; i < points.length; i++) {
     const teamId = teamIds[i % teamIds.length];
@@ -121,6 +128,25 @@ function simulateRun(a, runIdx) {
     if (!r) { win = false; break; }
     useVit += cost;
     rounds += r.rounds;
+    if (r.win) {
+      killsTotal += Number(r.kills) || 0;
+      for (const [nat, cnt] of Object.entries(r.killNature || {})) {
+        killNature[nat] = (killNature[nat] || 0) + (Number(cnt) || 0);
+      }
+      if (Number(r.maxHit) > maxHit) maxHit = Number(r.maxHit);
+      for (const [aidStr, rawVal] of Object.entries(r.achvChallenge || {})) {
+        const aid = Number(aidStr);
+        const val = Number(rawVal) || 0;
+        if (val <= 0) continue;
+        achvChallenge[aid] = CHALLENGE_MAX_AIDS.has(aid)
+          ? Math.max(Number(achvChallenge[aid]) || 0, val)
+          : (Number(achvChallenge[aid]) || 0) + val;
+      }
+      if (bossPoint && Number(points[i]) === bossPoint) {
+        bossCleared = true;
+        bossTeamId = teamId;
+      }
+    }
     const rw = AF.battleRewards(barrier, points[i], r.kills, r.enemyNature, teamId);
     silver += rw.silver;
     roleExp += rw.roleExp;
@@ -246,6 +272,30 @@ function finalize(job) {
     try { pushGoodsUpdate(conn, g || [], 3); } catch (e) { /* 忽略 */ }
   }
 
+  // ---- 成就统计：与发奖/落档同批一次性结清（kills/killsNature/maxHit/24xxx/25xxx/21xxx/28xxx）----
+  try {
+    const achv = require('./achievement');
+    const { buildFormation } = require('./servant');
+    const barrierId = Number(a.barrier_id) || 0;
+    const isMainStory = require('./map_fight').chapterOfBarrier
+      ? require('./map_fight').chapterOfBarrier(barrierId) > 0
+      : (barrierId >= 1010100 && barrierId < 2000000);
+    for (const r of rows) {
+      const av = r && r.achv;
+      if (!av) continue;
+      const f = buildFormation(av.bossTeamId, S.formations[av.bossTeamId]);
+      const sids = (f.field || []).concat(f.bench || []).map(Number).filter(n => n > 0);
+      const teamTypes = sids.map(sid => {
+        const b = S.servants.find(x => Number(x.id) === sid);
+        return b ? Number(b.type) : 0;
+      }).filter(Boolean);
+      achv.settleAchievementStats(
+        { killsTotal: av.killsTotal, killNature: av.killNature, maxHit: av.maxHit, achvChallenge: av.achvChallenge },
+        { barrierId, isBoss: !!av.bossCleared, isMainStory, teamTypes }
+      );
+    }
+  } catch (e) { log('[auto] 成就统计异常：' + (e && e.stack || e)); }
+
   // ---- 落档 + 回包 ----
   a.finished = 1;
   a.claimed = 1;
@@ -259,6 +309,7 @@ function finalize(job) {
   a.record_nth = finished;
   setAuto(a);
   saveState();
+  try { require('./achievement').pushUpdates(conn); } catch (e) { /* 忽略 */ }
 
   try {
     conn.sendToc('m_copy_auto_reward_toc', {

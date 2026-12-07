@@ -54,7 +54,7 @@ function goodsFor(rec) {
 function briefOf(rec) {
   return {
     id: rec.id,
-    letter_code: LD.CODE_GENERIC,
+    letter_code: Number(rec.code) || LD.CODE_GENERIC,
     title: Array.isArray(rec.title) ? rec.title : [],
     title_num: [],
     send_time: rec.time,
@@ -75,19 +75,19 @@ function infoOf(rec) {
   });
 }
 
-// 投递一封信（GM / 登录判定共用）。满 500 封拒收，返回记录或 null。
-function insertLetter({ title, text, sender, goods, fixed = 0 }) {
+// 投递一封信（GM / 登录判定 / 演武晋升与赛季奖励共用）。满 500 封拒收，返回记录或 null。
+function insertLetter({ code, title, text, sender, goods, fixed = 0 }) {
   const st = stOf();
   if (st.letters.length >= LD.MAX_LETTERS) { log('[letter] 信箱已满 500，拒收新信'); return null; }
   const rec = {
     id: st.nextId++,
-    code: LD.CODE_GENERIC,
+    code: Number(code) || LD.CODE_GENERIC,
     state: 1,
     lock: 0,
     claimed: 0,
     time: Math.floor(Date.now() / 1000),
     sender: sender || LD.SENDER_FUNKY,
-    title: Array.isArray(title) ? title : [String(title || '')],
+    title: Array.isArray(title) ? title : (title ? [String(title)] : []),
     text: Array.isArray(text) ? text : [String(text || '')],
     fixed,
     goods: Array.isArray(goods) ? goods.map(g => ({ id: Number(g.id), val: Number(g.val) })) : [],

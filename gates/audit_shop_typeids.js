@@ -92,8 +92,8 @@ const KIND_GOODS = 0, KIND_SKIN = 1, KIND_GIFTS = 2, KIND_SERVANT = 3, KIND_RECH
 const KIND_NAME = { 0: 'GOODS', 1: 'SKIN', 2: 'GIFTS', 3: 'SERVANT', 4: 'RECHARGE' };
 
 // ---- 收集所有商店（用服务端真出口 itemP，保证与线上下发一致）----
-// shopDefs 覆盖：1/2/3/5/9/11/12/34-44/50/55/59/71/74/99
-const SHOP_IDS = [1, 2, 3, 5, 9, 11, 12, 50, 55, 59, 71, 74, 99]
+// shopDefs 覆盖：1/2/3/5/9/11/12/14/34-44/50/55/59/62/71/74/99
+const SHOP_IDS = [1, 2, 3, 5, 9, 11, 12, 14, 50, 55, 59, 62, 71, 74, 99]
   .concat(Array.from({ length: 11 }, (_, i) => 34 + i));   // 34..44
 
 const rows = [];
@@ -118,6 +118,14 @@ for (const shopId of SHOP_IDS) {
     });
   }
 }
+// 演武补给商店 14 全候选池 20 件（防轮换未抽到的候选漏审）
+try {
+  const SD14 = require(path.join(ROOT, 'server', 'data', 'shop_data'));
+  for (const [i, g] of (SD14.SHOP14_ALL_CANDIDATES || []).entries()) {
+    rows.push({ shopId: '14-pool', goodsId: 14000 + i, typeId: Number(g.type_id), num: g.num, tag: 0, kind: KIND_GOODS, kindName: 'GOODS', currency: 1, price: g.price });
+  }
+} catch (e) { rows.push({ shopId: '14-pool', error: 'SHOP14_ALL_CANDIDATES 读取失败: ' + e.message }); }
+
 // 快速购买（shop 99）若 detailP 未覆盖，也单独取 FAST（detailP 已覆盖则重复无妨，按 goodsId 去重）
 // 结社商店（family.shopDetailP）
 try {

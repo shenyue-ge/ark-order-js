@@ -557,10 +557,12 @@ function bankLevel() {
 }
 function bankCap() { return BANK_EFFECT[bankLevel() - 1][1]; }
 function bankRate() { return BANK_EFFECT[bankLevel() - 1][0] / 100; }
-// 满级誓灵的溢出经验按转化率入银行（封顶）。返回实际入账量。
-// ⚠️ 调用方：applyServantExp 的 overflow（战斗 / 训练 / 补给三条路径）。
-function bankDeposit(overflow) {
-  const gain = Math.floor(Math.max(0, Number(overflow) || 0) * bankRate());
+// 满级誓灵的溢出经验按转化率入银行（受 bankCap 封顶）。返回实际入账量。
+// ⚠️ 调用方：applyServantExp 的 overflow（战斗 / 训练 / 补给 / 神迹演武四条路径）。
+// opts.rate：可选覆盖转化率（神迹演武规则第 7 条要求 100% 转化率 → { rate: 1 }，仍受当前 bankCap 上限约束）。
+function bankDeposit(overflow, opts) {
+  const rate = (opts && Number.isFinite(Number(opts.rate))) ? Math.max(0, Number(opts.rate)) : bankRate();
+  const gain = Math.floor(Math.max(0, Number(overflow) || 0) * rate);
   if (gain <= 0) return 0;
   const before = Math.floor(Number(S.dormState.bankExp) || 0);
   const after = Math.min(bankCap(), before + gain);
@@ -1343,7 +1345,7 @@ m_building_crusade_dispatch_tos(conn, obj) {
   // S0：补推 detail，让客户端 dispatchNum 与 troops 对账（连点两个任务时纠正双加）
   sendCrusadeDetail(conn);
   if (statusChanges.length) pushServantChanges(conn, statusChanges);
-  advanceMissions(conn, { dispatch: true }); // 任务：完成远征室派遣（condType 8）
+  advanceMissions(conn, { dispatch: true }); // 任务：完成远征室派遣（condType 9，非 8 神迹演武）
   try { require('./act_extra').actEvent(conn, 'dispatch', 1, null); } catch (e) { /* 忽略 */ }
   // 言灵录："X参与一次派遣"的条件判定（出发即算参与）
   try { require('./moment').checkUnlocks(conn); } catch (e) { /* 言灵录异常不阻塞派遣 */ }

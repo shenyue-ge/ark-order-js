@@ -812,4 +812,65 @@ module.exports = {
       return ctx.ok(`测试信件 #${rec.id} 已投递并推送红点（附件：称号盒「正在摸鱼的」×1、约定之契×3）`);
     },
   },
+
+  // ---------------- 晨曦之终·冥黯之始（埃及金字塔迷宫，三百六十 P2） ----------------
+  'm21_maze_t': {
+    name: '金字塔事件', args: '=<事件id|999>（999=一键开启全三章/全部区域与层级）',
+    run(ctx, p) {
+      const MZ = require('../handlers/maze');
+      const evId = p[1] !== undefined ? parseInt(p[1]) : 999;
+      if (!Number.isFinite(evId) || evId <= 0) return ctx.fail(`事件 id 须为正整数（收到 "${p[1]}"）`);
+      return ctx.ok(MZ.gmTriggerEvent(ctx.conn, evId));
+    },
+  },
+  'm21_maze_tile': {
+    name: '金字塔设为走过', args: '（当前迷宫或全三章探索率设为 100%）',
+    run(ctx) {
+      return ctx.ok(require('../handlers/maze').gmVisitAllTiles(ctx.conn));
+    },
+  },
+  'm21_maze_layer': {
+    name: '金字塔开启层级', args: '（当前迷宫或全三章开启全部层级与区域）',
+    run(ctx) {
+      return ctx.ok(require('../handlers/maze').gmUnlockAllLayers(ctx.conn));
+    },
+  },
+  'm21_maze_pool': {
+    name: '金字塔怪物池测掉落', args: '=<池id>[=<次数1-50>]',
+    run(ctx, p) {
+      const poolId = p[1] !== undefined ? parseInt(p[1]) : 1;
+      const times = p[2] !== undefined ? parseInt(p[2]) : 1;
+      if (!Number.isFinite(poolId) || poolId <= 0) return ctx.fail(`池 id 须为正整数（收到 "${p[1]}"）`);
+      return ctx.ok(require('../handlers/maze').gmRollPool(ctx.conn, poolId, times));
+    },
+  },
+
+  // ---------------- 神迹演武（MiraclesBattle） ----------------
+  'm21_mb': {
+    name: '神迹演武调试', args: '=0(无CD刷新)|=<N>(设挑战次数)|=season(强制换季结算)',
+    run(ctx, p) {
+      const MIR = require('../handlers/miracle');
+      const MD = require('./miracle_data');
+      const raw = p[1] !== undefined ? String(p[1]).trim() : '0';
+      if (raw.toLowerCase() === 'season') {
+        const s = MIR.forceSeasonSettle(ctx.conn);
+        return ctx.ok(`已强制换季至第 ${s.seasonId} 赛季（上季排名 #${s.lastSeasonRank || 0}，积分 ${s.lastSeasonScore || 0}）`);
+      }
+      const n = parseInt(raw, 10);
+      if (!Number.isFinite(n) || n < 0) return ctx.fail(`用法：m21_mb=0 / m21_mb=<次数> / m21_mb=season（收到 "${raw}"）`);
+      const s = MIR.ensureDailyAndSeason({ noSave: true });
+      if (n === 0) {
+        s.lastRefreshMs = 0;
+        s.refreshSalt = (Number(s.refreshSalt) || 0) + 1;
+        s.rivals = MD.pickRivals(s.seasonId, s.battleScore, s.refreshSalt);
+        ctx.save();
+        if (MIR.isMiracleUnlocked()) MIR.pushInfo(ctx.conn);
+        return ctx.ok(`已无 CD 刷新 5 名演武对手：${s.rivals.map(r => `${r.role_name}#${r.rank}`).join('、')}`);
+      }
+      s.times = Math.min(999, n);
+      ctx.save();
+      if (MIR.isMiracleUnlocked()) MIR.pushInfo(ctx.conn);
+      return ctx.ok(`神迹演武挑战次数已设为 ${s.times}`);
+    },
+  },
 };

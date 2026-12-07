@@ -74,9 +74,7 @@ function playerScore(rankId) {
   switch (Number(rankId)) {
     case RD.RANK_ARENA_CUR:
     case RD.RANK_ARENA_LAST:
-      // 演武积分：本地服无独立 PVP 玩法（功能5 仅点亮）→ 用神迹演武积分（role_scores id=1）
-      // 同口径（collab.js 已按"演武任务按战斗计"备注过）。没打过则为 0。
-      return L.getScore(1);
+      return require('./miracle').buildRankBoard(rankId).myScore;
     case RD.RANK_HANDBOOK:
       return handbookPct();
     case RD.RANK_ROLE_LEVEL:
@@ -164,6 +162,48 @@ function minValOf(meta) { return meta.kind === 'level' ? 1 : 0; }
 function buildBoard(rankId) {
   const rid = Number(rankId) || 1;
   const meta = RD.RANK_META[rid] || RD.RANK_META[RD.RANK_ARENA_CUR];
+  // 排行榜 1（神迹演武本季）/ 2（上季）与 miracle.js 100 名 AI + 玩家实时榜 100% 同源
+  if (rid === RD.RANK_ARENA_CUR || rid === RD.RANK_ARENA_LAST) {
+    const MD = require('../data/miracle_data');
+    const mb = require('./miracle').buildRankBoard(rid);
+    const bots = Array.isArray(mb.bots) ? mb.bots : [];
+    const mySc = Math.max(0, Math.floor(Number(mb.myScore) || 0));
+    const myRk = Math.max(0, Math.floor(Number(mb.myRank) || 0));
+    const myTitle = MD.titleIdOfScore(mySc);
+    const mkBotRow = (b, ranking) => ({
+      index: ranking,
+      ranking,
+      key: Number(b.roleId),
+      elements: [String(b.roleName || '')],
+      int_list: [Math.max(1, Math.min(11, Number(b.title) || MD.titleIdOfScore(b.score)))],
+      titles: [0, 0],
+      medals: [],
+      scores: [Math.max(0, Math.floor(Number(b.score) || 0))],
+      avatar: { use: 1, face: 1, head: 0, skin: Number(b.leadSkin) || 133100301, border: 0, costume: [] },
+    });
+    const mkSelfRow = ranking => Object.assign(myRow(rid, ranking, mySc), { int_list: [myTitle] });
+
+    const rows = [];
+    let myRowObj = null;
+    if (mySc > 0 && myRk >= 1 && myRk <= MD.BOT_COUNT) {
+      let bi = 0;
+      for (let r = 1; r <= MD.BOT_COUNT; r++) {
+        if (r === myRk) {
+          myRowObj = mkSelfRow(r);
+          rows.push(myRowObj);
+        } else if (bi < bots.length) {
+          rows.push(mkBotRow(bots[bi++], r));
+        }
+      }
+    } else {
+      for (let i = 0; i < bots.length && rows.length < MD.BOT_COUNT; i++) {
+        rows.push(mkBotRow(bots[i], rows.length + 1));
+      }
+      myRowObj = mkSelfRow(myRk);
+    }
+    return { rows, my: myRowObj, total: rows.length, meta };
+  }
+
   const pScore = playerScore(rid);
   const floor = floorOf(meta);
   const minVal = minValOf(meta);
@@ -209,7 +249,7 @@ function handleGetInfo(conn, obj) {
     self_row: board.my,
     threshold: [],   // 本地服无段位门槛（客户端有 #threshold+1 兜底，不崩）
   });
-  log(`[rank] info rank_id=${rankId}(${board.meta.name}) 榜单 ${board.total} 人，我第 ${board.my.ranking} 名（${board.my.scores[1]}）`);
+  log(`[rank] info rank_id=${rankId}(${board.meta.name}) 榜单 ${board.total} 人，我第 ${board.my.ranking} 名（${board.my.scores[0]}）`);
 }
 
 function handleGetRank(conn, obj) {
@@ -298,6 +338,9 @@ function handleFriendInfo(conn, obj) {
   const infoType = Number(obj && obj.type) || 0;
   const k = String(roleId);
   const info = (k === String(L.roleId)) ? myProfile() : (() => {
+    // 演武 100 名 AI（9200001..9200100）优先走 miracle.botProfile，与演武榜/面板完全同源
+    const mbProf = require('./miracle').botProfile(roleId);
+    if (mbProf) return mbProf;
     // NPC：key 落在 9.1M 段 → 反解索引；否则从榜单反查（防御：任意 key 都能给出一份自洽资料）
     const n = Number(roleId) - NPC_ID_BASE;
     if (Number.isFinite(n) && n >= 0 && n < RD.NPC_NAMES.length) return npcProfile(n);

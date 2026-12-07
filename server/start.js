@@ -129,9 +129,13 @@ const handlers = Object.assign({},
   require('./handlers/artwork').handlers, // 贴纸涂鸦板（个人主页 RoleArtworkView）：info/graffiti/place/unlock 四协议。
   require('./handlers/avatar').handlers,  // 头像/头像框（二百九十七）：border detail/change/check + head check/change/buy。装配顺序无关（无覆盖协议）
   // 无覆盖协议，装配顺序无关；素材发放收口在 lib.grantGoods 261 分支（关卡掉落/活动/赫拉/GM/贴纸道具使用全覆盖）
-  require('./handlers/collab').handlers,  // 三联动（约会大作战/苍色的试炼/星象馆通讯）：**必须最后装配**——
+  require('./handlers/collab').handlers,  // 三联动（约会大作战/苍色的试炼/星象馆通讯）：
   // 覆盖 m_copy_fight_tos/m_copy_fight_prepare_tos/m_team_template_select_tos，非 collab copy_id
   // 显式回落 guide（→tower→dare→daily_copy→dream→map_fight），保持整条回落链完整
+  require('./handlers/maze').handlers,    // 晨曦之终·冥黯之始（埃及迷宫 1571/1572/1573）：**在 collab 之后装配**——
+  // 拦截 m_team_template_init_barrier_tos（1571/1572/1573*1e6，非迷宫回落 map_fight）与
+  // m_copy_fight_tos（1571*/1572*/1574*，非迷宫回落 collab → guide → tower → dare → daily_copy → dream → map_fight），
+  // 外加全部 17 条 m_*maze* 协议（零覆盖）
   require('./handlers/faith').handlers,   // 信仰（功能12 通关6-4）：装备/卸下/全卸/升级/洗练/分解/召唤/方案全13协议。
   // 无覆盖协议（m_faith_* 全族仅此一处实现），装配顺序无关
   require('./handlers/rank').handlers,    // 排行榜（主页右下"排名"）：m_rank_get_info/rank 两协议 + NPC 陪跑。
@@ -139,6 +143,9 @@ const handlers = Object.assign({},
   require('./handlers/auto_dispatch').handlers, // 协会派遣·自律派遣（tab6，m_copy_auto_* 8 条）。
   // 无覆盖协议，装配顺序无关。⚠️ 它与 dorm.sendCrusadeDetail 里的 101 是**一对**：
   // 只发 101 不实现 → 卡片可点、点派遣毫无反应；只实现不发 → 卡片空白 + 剩余自律队列恒 0
+  require('./handlers/miracle').handlers, // 神迹演武（功能5 通关2-2）：**必须在 tower 之后装配**——
+  // 拦截 m_miracle_battle_* 三协议及演武会话的 m_fight_servant_start_tos/m_fight_skill_select_tos/m_fight_give_up_tos；
+  // 非演武 fightId 全部显式委托回 tower（→dream→map_fight）/ map_fight，确保既有战斗链零回归
 );
 const arkMod = require('./handlers/ark');
 const towerMod = require('./handlers/tower');

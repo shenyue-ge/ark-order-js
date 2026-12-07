@@ -432,6 +432,8 @@ function settleWin(conn, floor, fightSt, opts) {
   saveState();
   require('./achievement').onBattleStats(fightSt, { barrierId: 8000000 + floor });
   require('./achievement').pushUpdates(conn);
+  // 任务对账：cond 23「通关无限领域第N层」（周常 20012/20016）
+  try { require('./activity').syncStateMissions(conn); } catch (e) { /* 忽略 */ }
   log(`[tower] 第${floor}关胜利：进度 → ${s.barrier}（周 ${s.weekMax}/史 ${s.historyMax}）`
     + `${firstWeekly ? '，结晶已发' : ''}，恢复 ${s.recoverUsed}/${T.RECOVER_MAX}`);
   return { rewards, silver: 0 };
@@ -621,14 +623,18 @@ function handleBarrierDetail(conn, obj) {
 
 // ---- 战斗回放（录像协议族）----
 // info：客户端拿到 copy_id/fight_id/record_num 后自行进战斗场景，再逐条 msg 拉回合数据
-// 录像库有两个来源：塔（S.towerRecords，LRU 10）与自律派遣（dormState.auto.record，只留最后一场）。
-// 两边共用 m_fight_record_info_tos/msg_tos 这条全局通道，所以查询必须两处都找。
+// 录像库有三个来源：塔（S.towerRecords，LRU 10）、自律派遣（dormState.auto.record）与神迹演武（S.miracleRecords，LRU 5）。
+// 三边共用 m_fight_record_info_tos/msg_tos 这条全局通道，所以查询必须三处都找。
 function recordOf(recId) {
   const id = Number(recId) || 0;
   if (!id) return null;
   const t = (S.towerRecords || {})[id];
   if (t) return t;
-  try { return require('./auto_dispatch').recordOf(id); } catch (e) { return null; }
+  try {
+    const ad = require('./auto_dispatch').recordOf(id);
+    if (ad) return ad;
+  } catch (e) { /* 忽略 */ }
+  try { return require('./miracle').recordOf(id); } catch (e) { return null; }
 }
 function handleRecordInfo(conn, obj) {
   const recId = Number(obj && obj.record_id) || 0;
@@ -675,19 +681,19 @@ function handleRecordMsg(conn, obj) {
       fight_type: 0,
       fight_round: index - 1,
       round_start: index === 2 ? 1 : 0,
-      fight_list: r.fight_list,
+      fight_list: r.fight_list || [],
       enter_list: enterList,
       summon_List: [],
-      stand_list: [],
-      remove_stand_list: [],
-      effect_list: [],
-      opp_servant_num: 0,
-      update: [],
-      weather: { start_weather: 0, weather_end_round: 0 },
+      stand_list: r.stand_list || [],
+      remove_stand_list: r.remove_stand_list || [],
+      effect_list: r.effect_list || [],
+      opp_servant_num: Number(r.opp_servant_num) || 0,
+      update: r.update || [],
+      weather: r.weather || { start_weather: 0, weather_end_round: 0 },
       spec_type: '',
       spec_value: [],
       update_attr_list: [],
-      element_wake_times: 0,
+      element_wake_times: Number(r.element_wake_times) || 0,
       select_time: Math.floor(Date.now() / 1000) + 30,
     });
   } else {

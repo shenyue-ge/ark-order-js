@@ -118,9 +118,8 @@ const GM_NAMES = {
 // （三百一十五：m21_crusade/m21_reset_crusade/m21_time_bank 已随派遣/时光银行落地迁出本表，
 //  其余新增四条是"面板有、对应活动/道具本版没有"的如实点名）
 const GM_UNAVAILABLE = {
-  m21_maze_layer: '金字塔/迷宫', m21_maze_pool: '金字塔/迷宫', m21_maze_t: '金字塔/迷宫',
-  m21_maze_tile: '金字塔/迷宫', m21_pscore: '天梯', m21_ladder_season: '天梯',
-  m21_mb: '神迹演武', m21_pay: '内购充值',
+  m21_pscore: '天梯', m21_ladder_season: '天梯',
+  m21_pay: '内购充值',
   m21_create_order_war: '指令战', m21_wdebug: '指令战', m21_fdebug: '战斗调试',
   m21_fattr: '战斗属性面板', m21_vivian: '薇薇安活动',
   m21_copy_act: '活动关卡（高天原复刻等 COPY_ACTIVITY_BOSS 活动未实装）',
@@ -1199,8 +1198,9 @@ function triggerLoginPushes(conn) {
   // 信件：欢迎信/72h 公益信判定 + 未读红点（m_letter_light_toc 纯推送——letterNum 驱动
   // 邮件面板空态与分页，不推则"有信也显示空"；佩戴称号的聊天/名片显示也在这里补推）
   setTimeout(() => { if (isAlive()) require('./letter').onLogin(conn); }, 1000);
-  // 任务：累计登录天数（condType 20，按日去重）
-  setTimeout(() => { if (isAlive()) advanceMissions(conn, { login: true }); }, 1200);
+  setTimeout(() => { if (isAlive()) { try { require('./miracle').onLogin(conn); } catch (e) { /* 忽略 */ } } }, 1150);
+  // 任务：跨天/周重置 + 状态型任务真相源对账（cond 20 御灵士等级 / 27 羁绊 / 54 金信仰 / 23 塔周层，不再按登录天数推进 cond 20）
+  setTimeout(() => { if (isAlive()) require('./activity').syncStateMissions(conn); }, 1200);
   // 活动扩展：登录事件（世界树 m1/绫音 m1/集结 m1 每日登录 + 星座·小千日记登录天数）+ 助手列表推送
   setTimeout(() => { if (isAlive()) { try { require('./act_extra').actEvent(conn, 'login', 1, null); require('./act_extra').onLoginPushes(conn); } catch (e) { /* 忽略 */ } } }, 1300);
   // 结社：周期重置（签到/宝箱次数/周贡献）+ 有结社则开结社聊天频道
@@ -1231,6 +1231,7 @@ function triggerLoginPushes(conn) {
     const hidden = Object.keys(S.redPointHidden || {}).map(Number).filter(Boolean);
     if (hidden.length) conn.sendToc('m_red_point_toc', { red_points: hidden.map(id => ({ id, val: 0 })) });
     require('./dare').pushRedPoints(conn);
+    require('./maze').pushRedPoints(conn);
   }, 2550);
   // 主线 EX 挑战关：每日次数 20004（同通道 m_activity_daily_toc 全量；不推则"次数：x/3"恒 3/3）
   setTimeout(() => { if (isAlive()) require('./map_fight').exDailyLoginPush(conn); }, 2650);

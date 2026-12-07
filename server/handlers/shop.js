@@ -84,6 +84,59 @@ function specialDefs() {
   }));
 }
 
+function nextMidnightAt(nowDate) {
+  const d = nowDate || new Date();
+  const t = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0);
+  return Math.floor(t.getTime() / 1000);
+}
+function shop14DayKey(nowDate) {
+  const d = nowDate || new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function clearShop14Bought() {
+  const b = st().bought;
+  for (const k of Object.keys(b)) {
+    const n = Number(k);
+    if (n >= D.SHOP14_BASE_ID && n < D.SHOP14_BASE_ID + 100) delete b[k];
+  }
+}
+function ensureShop14Rotation(nowDate) {
+  const s = st();
+  const day = shop14DayKey(nowDate);
+  if (s.shop14Day !== day) {
+    s.shop14Day = day;
+    clearShop14Bought();
+  }
+  return day;
+}
+function pickFromPool(pool, count, rnd) {
+  const src = pool.slice();
+  const out = [];
+  while (out.length < count && src.length) {
+    out.push(src.splice(Math.floor(rnd() * src.length), 1)[0]);
+  }
+  return out;
+}
+function shop14Defs(nowDate) {
+  const day = ensureShop14Rotation(nowDate);
+  const rnd = prng('shop14:' + day);
+  const picked = []
+    .concat(pickFromPool(D.SHOP14_POOL_A, 2, rnd))
+    .concat(pickFromPool(D.SHOP14_POOL_B, 2, rnd))
+    .concat(pickFromPool(D.SHOP14_POOL_C, 2, rnd))
+    .concat(pickFromPool(D.SHOP14_POOL_D, 3, rnd));
+  const endAt = nextMidnightAt(nowDate);
+  return picked.map((p, i) => ({
+    id: D.SHOP14_BASE_ID + i,
+    type_id: p.type_id,
+    num: p.num,
+    price: p.price,
+    currency: D.SCORE_MIRACLES,
+    total_times: p.total_times,
+    end_time: endAt,
+  }));
+}
+
 // ---- Live2D 皮肤判定 ----
 let _live2dSkinIndex;
 function isLive2dSkin(skinId) {
@@ -191,11 +244,13 @@ function shopDefs(shopId) {
   if (shopId === 9) return D.SHOP9_GOODS;     // 唤灵殿堂兑换屋（唤灵碎块 score 13，走 m_shop_*）
   if (shopId === 11) return D.SHOP11_GOODS;   // 契约兑换（破碎之契）
   if (shopId === 12) return D.SHOP12_GOODS;   // 祈神仪式（破碎之契·稀有档）
+  if (shopId === 14) return shop14Defs();     // 演武补给（演武铸币 score 1，方案 A 每日 0 点 9 格轮换）
   if (shopId === 50) return D.SHOP50_GOODS;   // 小千日记军需商店（饼干 score 2134）
   if (shopId >= 34 && shopId <= 44) return GD.shopDefsOf(shopId); // 御灵士商城（部件 34~43 / 染剂 44）
   if (shopId === 71) return D.SHOP71_GOODS;   // 薄明的圣夜（1737）：货币=圣诞袜 score 2237
   if (shopId === 55) return D.SHOP55_GOODS;   // 爱神的季节小铺（1421）：货币=score 2152
   if (shopId === 59) return D.SHOP59_GOODS;   // 羲和的节日小屋（1490）：货币=score 2172
+  if (shopId === 62) return D.SHOP62_GOODS;   // 晨曦之终·冥黯之始绿洲小摊（1571）：货币=星砂 score 19
   if (shopId === 74) return require('../data/collab_data').BILI_SHOP_GOODS; // 苍色的试炼兑换屋（CfgShop[74].scoreType=11 哔哩芯片，走 m_score_shop_*）
   if (shopId === 99) return FAST_SHOP_GOODS;  // 快速购买（信仰召唤许愿卡 / 灵契之戒）
   return null;
@@ -204,7 +259,8 @@ function detailP(shopId) {
   const defs = shopDefs(shopId);
   if (defs) {
     const owned = makeOwnershipIndex();
-    return { shop_id: shopId, shop_goods: defs.map(d => itemP(d, owned)), next_refresh_time: shopId === 1 ? nextRefreshAt() : 0, open_time: 0, end_time: 0 };
+    const nextRef = shopId === 1 ? nextRefreshAt() : (shopId === 14 ? nextMidnightAt() : 0);
+    return { shop_id: shopId, shop_goods: defs.map(d => itemP(d, owned)), next_refresh_time: nextRef, open_time: 0, end_time: 0 };
   }
   if (shopId === 8) return FAM.shopDetailP(8);  // 结社商店（结社面板内打开）
   return { shop_id: shopId, shop_goods: [], next_refresh_time: 0, open_time: 0, end_time: 0 };
@@ -525,12 +581,13 @@ m_score_shop_buy_tos(conn, obj) {
   const def = defs.find(g => g.id === gid);
   if (!def) { log(`[shop] 兑换被拒：shop=${shopId} goods=${gid} 不存在`); return reply(); }
   const s = st();
+  if (shopId === 14) ensureShop14Rotation();
   const bought = Number(s.bought[gid] || 0);
   if (bought + num > def.total_times) { log(`[shop] 兑换次数不足 ${bought}/${def.total_times}`); return reply(); }
   const cost = def.price * num;
   if (L.getScore(def.currency) < cost) { log(`[shop] 兑换货币不足：需 ${cost} 有 ${L.getScore(def.currency)}`); return reply(); }
   const tx = shopTxSnapshot();
-  L.addScore(conn, def.currency, -cost);
+  L.addScore(null, def.currency, -cost); // 事务内静默扣内存，发奖成功后再 pushScoreChange，异常回滚零错账
   s.bought[gid] = bought + num;
   // collab 特例：誓灵类商品（22/33）直接入队（form 上没有对应道具，grantGoods 会发出无效物品）
   if (def.servant) {
@@ -545,6 +602,7 @@ m_score_shop_buy_tos(conn, obj) {
       return reply();
     }
     saveState();
+    L.pushScoreChange(conn, def.currency);
     conn.sendToc('m_score_shop_buy_toc', { shop_id: shopId, id: gid, num, shop_version: ver });
     log(`[shop] 兑换誓灵 shop=${shopId} goods=${gid} type=${def.type_id}，扣 score ${def.currency} ${cost}`);
     return;
@@ -558,10 +616,11 @@ m_score_shop_buy_tos(conn, obj) {
     return reply();
   }
   saveState();
+  L.pushScoreChange(conn, def.currency);
   if (changed.length) L.pushGoodsUpdate(conn, changed, 3);
   conn.sendToc('m_score_shop_buy_toc', { shop_id: shopId, id: gid, num, shop_version: ver });
   log(`[shop] 兑换 shop=${shopId} goods=${gid} ${def.type_id}×${def.num * num}，扣 score ${def.currency} ${cost} → 余 ${L.getScore(def.currency)}`);
 },
 };
 
-module.exports = { handlers, detailP, itemP, specialDefs, nextRefreshAt };
+module.exports = { handlers, detailP, itemP, specialDefs, shop14Defs, nextRefreshAt, nextMidnightAt };

@@ -417,7 +417,9 @@ function handleCopyTeam(conn, obj) {
     copy.index = to;
     S.formations[to] = copy;
   }
-  st().lastTeam = to || st().lastTeam;
+  // 仅当目标槽属于唤灵殿堂（551..558）时更新 dareState.lastTeam；
+  // 神迹演武防守队（560）等其他编队组复用本协议复制队伍，不可污染殿堂默认队。
+  if (to >= 551 && to <= 558) st().lastTeam = to;
   saveState();
   conn.sendToc('m_team_template_copy_team_toc', {
     update: buildFormation(to, S.formations[to]),
@@ -432,13 +434,17 @@ function settleRewards(conn, copyId, fightSt) {
   const s = st();
   if (!s.defeated.includes(flag.bossID)) s.defeated.push(flag.bossID);
   if (!s.seenBosses.includes(flag.bossID)) s.seenBosses.push(flag.bossID);
-  // 28xxx：对单个 BOSS 的累计伤害（槽位 = 按 copyID 排序的 BOSS 序号）
-  const order = Object.keys(D.BOSS_LIST).map(Number).sort((a, b) => D.BOSS_LIST[a].copyID - D.BOSS_LIST[b].copyID);
-  const slot = order.indexOf(flag.bossID);
-  if (slot >= 0) require('./achievement').addDareDamage(slot, Number(fightSt && fightSt.dmgDealt) || 0);
+  // 21003（幼儿园大冒险III）：使用幼儿园白名单 + 任意 1 名誓灵战胜 Lv100（chapter=6）唤灵殿堂 BOSS
+  if (flag.chapter === 6) {
+    const { teamId, team } = dareTeam();
+    const f = buildFormation(teamId, team);
+    const sids = (f.field || []).concat(f.bench || []).map(Number).filter(n => n > 0);
+    require('./achievement').checkKindergartenClear(21003, sids);
+  }
   saveState();
   pushPlInfo(conn);
   pushRedPoints(conn);
+  require('./achievement').pushUpdates(conn);
   log(`[dare] 通关 ${flag.name}（${copyId}）：累计伤害 ${Number(fightSt && fightSt.dmgDealt) || 0}，`
     + `状态 → ${s.claimedFirst.includes(flag.bossID) ? 'FINISH' : 'REWARD(首通可领)'}`);
   return { rewards: [], silver: 0 }; // 奖励走首通/每周两条领取链，结算面板不掉落

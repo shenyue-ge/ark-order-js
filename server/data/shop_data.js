@@ -8,9 +8,9 @@ const CRYSTAL = 200; // ShopConst.COST_TYPE_Crystal
 const GOLD = 100;    // ShopConst.COST_TYPE_Gold（金币）
 const SCORE_ID = 3;  // 兑换商店组货币：破碎之契（role_scores id 3，CfgShop.exchangeScoreMap[11].scoreType，誓约破除产出）
 
-// 开启的商店列表（m_shop_shops_toc.shops；4=购买水晶 走 SDK 真钱支付不开；11/12=兑换商店组，货币=破碎之契 score3，
-// 由誓约破除获得；其余兑换商店（13 集樱/14 演武/15 试炼/16+ 活动）货币来源系统未实现，不开）
-const OPEN_SHOPS = [1, 2, 3, 5, 11, 12, 50];
+// 开启的商店列表（m_shop_shops_toc.shops；4=购买水晶 走 SDK 真钱支付不开；11/12=兑换商店组，货币=破碎之契 score3；
+// 14=演武补给，货币=演武铸币 score1；其余兑换商店 13 集樱/15 试炼等未实现不开）
+const OPEN_SHOPS = [1, 2, 3, 5, 11, 12, 14, 50];
 
 // 商店5 辅助道具（常驻）。goodsId 5004 = 客户端 FamilyMgr 硬编码的改名卡档位，勿改。
 const SHOP5_GOODS = [
@@ -404,11 +404,73 @@ const SHOP9_GOODS = [
   { id: 9013, type_id: 30000003, num: 5000, price: 10, currency: SCORE_DARE, scoreCurrency: true, total_times: 99 }, // 金币
 ];
 
+// 商店62 晨曦之终·冥黯之始「绿洲小摊」（二复刻，MazeAreaPanel.onClickBtnShop → OPEN_SHOP_PANEL, 62；
+// CfgShop.exchangeScoreMap[62].scoreType = 19 星砂 60000016；22 件商品精确对齐 BWIKI 二复刻表）
+const SCORE_STAR_SAND = 19;
+const SHOP62_GOODS = [
+  { id: 62001, type_id: 31646002, num: 1, price: 800, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 奥西里斯（UR凭证）
+  { id: 62002, type_id: 31141007, num: 1, price: 600, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 黄金史莱喵（UR凭证）
+  { id: 62003, type_id: 31632018, num: 1, price: 500, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 普塔（SR凭证）
+  { id: 62004, type_id: 31634016, num: 1, price: 500, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 伊姆霍特普（SR凭证）
+  { id: 62005, type_id: 31623007, num: 1, price: 350, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 斯芬克斯（R凭证）
+  { id: 62006, type_id: 31626006, num: 1, price: 350, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 贝斯特（R凭证）
+  { id: 62007, type_id: 72000040, num: 1, price: 350, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 2 },  // 元素晶石[贝斯特]
+  { id: 62008, type_id: 72000039, num: 1, price: 350, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 2 },  // 元素晶石[阿努凯特]
+  { id: 62009, type_id: 16000004, num: 1, price: 300, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 2 },  // 乌加特之眼（专属圣器）
+  { id: 62010, type_id: 60000175, num: 1, price: 5,   currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 50 }, // 派遣券
+  { id: 62011, type_id: 26100022, num: 1, price: 200, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 喵身喵面像（贴纸）
+  { id: 62012, type_id: 26100023, num: 1, price: 200, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 潜入（贴纸）
+  { id: 62013, type_id: 26100024, num: 1, price: 200, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 豪华金字塔（贴纸）
+  { id: 62014, type_id: 25001078, num: 1, price: 200, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 神秘的（称号盒）
+  { id: 62015, type_id: 25001279, num: 1, price: 200, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 金字塔（称号盒）
+  { id: 62016, type_id: 25001036, num: 1, price: 150, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 沙尘（称号盒）
+  { id: 62017, type_id: 25001037, num: 1, price: 150, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 复活的（称号盒）
+  { id: 62018, type_id: 25001193, num: 1, price: 150, currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 1 },  // 探险家（称号盒）
+  { id: 62019, type_id: 20000905, num: 1, price: 20,  currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 10 }, // 百变素材模型SR
+  { id: 62020, type_id: 20000904, num: 1, price: 10,  currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 20 }, // 百变素材模型R
+  { id: 62021, type_id: 20000903, num: 1, price: 5,   currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 20 }, // 百变素材模型N
+  { id: 62022, type_id: 20016002, num: 1, price: 5,   currency: SCORE_STAR_SAND, scoreCurrency: true, total_times: 75 }, // 闪耀的自然结晶
+];
+
+// 商店14 演武补给（方案 A：每日 00:00 确定性随机轮换 9 格；货币=演武铸币 score 1，走 m_score_shop_*）
+const SCORE_MIRACLES = 1;
+const SHOP14_BASE_ID = 14000;
+const SHOP14_POOL_A = [
+  { type_id: 31545002, num: 1, price: 15000, total_times: 1 }, // 羲和（UR凭证）
+  { type_id: 31141007, num: 1, price: 15000, total_times: 1 }, // 黄金史莱喵（UR凭证）
+  { type_id: 31131006, num: 1, price: 4000, total_times: 2 },  // 史莱喵（SR凭证）
+];
+const SHOP14_POOL_B = [
+  { type_id: 31000013, num: 1, price: 3000, total_times: 2 },  // 通用型圣器-改
+  { type_id: 31000012, num: 1, price: 1200, total_times: 3 },  // 通用型圣器
+  { type_id: 31000026, num: 1, price: 3000, total_times: 2 },  // 通用型信仰-改
+  { type_id: 31000025, num: 1, price: 1200, total_times: 3 },  // 通用型信仰
+  { type_id: 71000001, num: 1, price: 2500, total_times: 2 },  // 泛用型元素精灵
+];
+const SHOP14_POOL_C = [
+  { type_id: 21007000, num: 1, price: 2000, total_times: 3 },  // 原初圣器遗物箱
+  { type_id: 21104000, num: 1, price: 2000, total_times: 3 },  // 原初核心遗物箱
+  { type_id: 21500038, num: 1, price: 2000, total_times: 3 },  // 原初信仰遗物箱
+  { type_id: 21003000, num: 1, price: 800, total_times: 5 },   // 新制圣器遗物箱
+  { type_id: 21103000, num: 1, price: 800, total_times: 5 },   // 新制核心遗物箱
+];
+const SHOP14_POOL_D = [
+  { type_id: 20000905, num: 1, price: 1200, total_times: 5 },  // 百变素材模型 Lv.3
+  { type_id: 20000904, num: 1, price: 500, total_times: 10 },  // 百变素材模型 Lv.2
+  { type_id: 20000903, num: 1, price: 200, total_times: 10 },  // 百变素材模型 Lv.1
+  { type_id: 20000000, num: 2, price: 1000, total_times: 5 },  // 秩序之契×2
+  { type_id: 27000002, num: 5, price: 800, total_times: 5 },   // 核心晶组 Lv.3×5
+  { type_id: 26000002, num: 5, price: 800, total_times: 5 },   // 技能模组 Lv.3×5
+  { type_id: 20016002, num: 10, price: 600, total_times: 5 },  // 闪耀的自然结晶×10
+];
+const SHOP14_ALL_CANDIDATES = SHOP14_POOL_A.concat(SHOP14_POOL_B, SHOP14_POOL_C, SHOP14_POOL_D);
+
 module.exports = {
   CRYSTAL, GOLD, OPEN_SHOPS,
   SHOP5_GOODS, SHOP3_GOODS, SKIN_GOODS,
   SCORE_ID, SHOP11_GOODS, SHOP12_GOODS, BISCUIT_ID, SHOP50_GOODS, DECOMPOSE, SOCK_ID, SHOP71_GOODS, CHOCO_ID, SHOP55_GOODS, LUNCH_ID, SHOP59_GOODS,
-  SCORE_DARE, SHOP9_GOODS,
+  SCORE_DARE, SHOP9_GOODS, SCORE_STAR_SAND, SHOP62_GOODS,
+  SCORE_MIRACLES, SHOP14_BASE_ID, SHOP14_POOL_A, SHOP14_POOL_B, SHOP14_POOL_C, SHOP14_POOL_D, SHOP14_ALL_CANDIDATES,
   SPECIAL_POOL, SPECIAL_SIZE, SPECIAL_BASE_ID, REFRESH_COST,
   SILVER_COST, SILVERS,
 };

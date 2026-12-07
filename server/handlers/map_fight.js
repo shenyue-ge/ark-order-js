@@ -11,7 +11,7 @@ const CH = require('../data/chaos_data');
 const EV = require('../data/evolution_rules'); // 星级规整（种族值档位按 star 取，见 fightServantOf/mkAllyUnit）
 const ES = require('../data/enemy_skin');      // 敌方按等级进化皮（只改外观，不动敌方属性公式）
 const { pushTeamReset, buildFormation, battleRosterOf, teamServantOf, pushServantsBrief, makeServantBrief, pushLineupIfChanged, usingSkillsOf } = require('./servant');
-const { effectOfSlot } = require('../data/lineup_data');
+const { effectOfSlot, LINEUP_POS } = require('../data/lineup_data');
 const { advanceMissions, playedTheaters } = require('./activity');
 const { equipBonusOf, relicBonusOf, applyEnchant } = require('../data/relic_data');
 const FD = require('../data/faith_data'); // 信仰加成（面板口径 + 增伤/减伤）
@@ -381,7 +381,7 @@ function fightServantOf(id, type, nature, briefPos, opt) {
       hp, rage: 0, shield: Math.max(0, Math.round(o.shield || 0)), element_shield: [],
       hp_list: Array.isArray(o.hpList) ? o.hpList.slice() : [],
       max_hp_num: Math.max(1, Number(o.maxHpNum) || (Array.isArray(o.hpList) ? o.hpList.length + 1 : 1)),
-      max_hp: hp,
+      max_hp: o.maxHpOverride != null ? o.maxHpOverride : hp,
       phy_atk: attrs.phy_atk, mag_atk: attrs.mag_atk,
       phy_def: attrs.phy_def, mag_def: attrs.mag_def, speed: attrs.speed,
       phy_atk_lv: statLevels[101] || 0,
@@ -412,7 +412,8 @@ function fightServantOf(id, type, nature, briefPos, opt) {
 // brief_pos 编码 (x+500)*1000+(y+500)；我方 x<0、敌方 x>0（firstEnter/isEnemyPos 按 500000 分界）
 const TILE_OF_POS = { 1: [-2, -1], 2: [-2, 0], 3: [-2, 1], 4: [-3, -1], 5: [-3, 0], 6: [-3, 1] };
 function briefPosOf(tile) {
-  const [x, y] = Array.isArray(tile) ? tile : TILE_OF_POS[tile];
+  const pair = Array.isArray(tile) ? tile : (TILE_OF_POS[Number(tile)] || TILE_OF_POS[1]);
+  const x = Number(pair[0]), y = Number(pair[1]);
   return (x + 500) * 1000 + (y + 500);
 }
 
@@ -709,7 +710,13 @@ function mkEnemyUnit(e, idx, tile) {
     enemyName: typeof e.name === 'string' ? e.name : '',
     phaseBuff: e.phaseBuff || null,
     dmgMul: 0, selfMit: 0, teamMit: 0, dodge: 0, critLv: 0,
-    critMul: 0, critMit: 0, immuneCrit: false, natMul: {}, weekMul: 0,
+    critMul: 0, critMit: 0, immuneCrit: !!e.immuneCrit, natMul: {}, weekMul: 0,
+    // 晨曦之终 BOSS 专属特性（仅配置显式声明时生效，普通关卡恒 0/false 零影响）
+    bossImmuneNature: Number(e.bossImmuneNature) || 0,
+    bossImmuneStatus: !!e.bossImmuneStatus,
+    bossImmuneDebuff: !!e.bossImmuneDebuff,
+    bossAlwaysHit: !!e.bossAlwaysHit,
+    bossLifesteal: Number(e.bossLifesteal) || 0,
     talent,
     relicId: 0,
   };
@@ -738,6 +745,7 @@ function substituteBench(st) {
     if (!b) continue;
     const eff = dead.slotEff || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
     const sub = mkAllyUnit(b, dead.pos, eff, st.teamId || 1); // 同格重建：阵型加成按所顶替的主力格生效
+    if (mapCfg().mazeCopy) require('./maze').applyMazePersistenceToUnit(sub);
     sub.fieldPos = dead.fieldPos;
     sub.slotEff = eff;
     // 登场回合标记（2026-11-01 真机工单）：enter 载荷随本回合包下发，但客户端 born 在
@@ -759,6 +767,9 @@ function substituteBench(st) {
       star: EV.normStar(b.star),
       skin: Number(b.skin_id) || 0,
       attrsOverride: sub.attrs,
+      hpOverride: mapCfg().mazeCopy ? sub.hp : undefined,
+      maxHpOverride: mapCfg().mazeCopy ? sub.maxHp : undefined,
+      skillsState: mapCfg().mazeCopy ? sub.skillsState : undefined,
       statLevels: sub.statLevels, buffs: sub.buffs,
       talent: sub.talent, relicId: sub.relicId,
       shield: sub.shield || 0,
@@ -871,17 +882,23 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
       // 主力阵亡后于下一回合开始上位（顶替者按所顶格的阵型加成重建）。进单位时才 mkAllyUnit，
       // 这里只快照 ids（与 field 重复的脏数据剔除——同 id 双进场会让客户端战斗账本错乱）。
       benchIdsSnap = (f.bench || []).filter(id => Number(id) > 0 && !fieldIds.includes(Number(id)));
+      const defPos = LINEUP_POS[f.lineup] || LINEUP_POS[1] || [1, 3, 5];
       fieldIds.forEach((sid, i) => {
         const b = S.servants.find(s => s.id === sid);
         if (b) {
+          // 站位四出口统一单点 posSlot（阵型加成 / 引擎格 / 替补 fieldPos / 客户端 brief_pos 同源）
+          const rawSlot = Number(f.positions && f.positions[i]);
+          const posSlot = TILE_OF_POS[rawSlot] ? rawSlot : (defPos[i] || 1);
           // 阵型加成：站在启用格上的第 j 个誓灵获得该阵型 effect[j]（CfgCopy.arrays 同规则）
-          const eff = effectOfSlot(f.lineup, f.positions[i]) || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
-          const unit = mkAllyUnit(b, TILE_OF_POS[f.positions[i]] || [-2, 0], eff, lastId);
+          const eff = effectOfSlot(f.lineup, posSlot) || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
+          const unit = mkAllyUnit(b, TILE_OF_POS[posSlot] || TILE_OF_POS[1], eff, lastId);
+          // 晨曦之终迷宫续航：单次探索内承接战后残血与剩余 PP
+          if (mapCfg().mazeCopy) require('./maze').applyMazePersistenceToUnit(unit);
           // 替补上位时按所顶替的主力格重建同款加成：把站位/加成记在单位上（内部字段，不进包）
-          unit.fieldPos = f.positions[i];
+          unit.fieldPos = posSlot;
           unit.slotEff = eff;
           allies.push(unit);
-          enterList.push(fightServantOf(b.id, b.type, unit.nature, briefPosOf(f.positions[i]), {
+          enterList.push(fightServantOf(b.id, b.type, unit.nature, briefPosOf(posSlot), {
             usingIds: usingSkillsOf(b), learnedIds: b.learned_skills, level: unit.level,
             energyPoints: b.energy_points || null, overstep: b.overstep || 0,
             coreBonus: allyEquipBonusOf(b, lastId), lineupEff: eff, ally: true,
@@ -889,6 +906,9 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
             star: EV.normStar(b.star), // 种族值档位随星级（与 mkAllyUnit / 客户端面板同源）
             skin: Number(b.skin_id) || 0, // 真实当前皮肤（进化皮随 star；战斗立绘/小人形态唯一来源）
             attrsOverride: unit.attrs,
+            hpOverride: mapCfg().mazeCopy ? unit.hp : undefined,
+            maxHpOverride: mapCfg().mazeCopy ? unit.maxHp : undefined,
+            skillsState: mapCfg().mazeCopy ? unit.skillsState : undefined,
             statLevels: unit.statLevels, buffs: unit.buffs,
             talent: unit.talent, relicId: unit.relicId,
             shield: unit.shield || 0, // 开场护盾（圣器）随进场包下发
@@ -1465,7 +1485,11 @@ function fightOwnerStale(st) {
   return !!(st && st.ownerConn && st.ownerConn.isClosed);
 }
 
-module.exports = { fightOwnerStale,
+module.exports = {
+  fightOwnerStale,
+  mkAllyUnit, fightServantOf, allyEquipBonusOf,
+  elementWireOf, elementWakeTimesOf, tickElementStates, activateElement, applyElementSupport,
+  briefPosOf, TILE_OF_POS,
   handlers: {
 // ---- 关卡（出击）----
 // 章节地图数据。CopyConfig.getChaptersByType 按 CopyMgr.maxChapter 过滤章节，
@@ -1614,6 +1638,11 @@ m_team_template_init_barrier_tos(conn, obj) {
   // 推 m_map_enter_toc 会让 AdventureMgr.setMapData 索引 nil 配置冻结；正确后续是
   // m_unmapped_copy_enter_toc（登记"当前活动关"，客户端凭它拦跨关）+ m_copy_fight_prepare_toc
   // （客户端凭它加载战斗场景+布阵面板，与主线"接敌即布阵"同一条链）。
+  if (isGlast || cfg.collab || (barrierId >= 1742010100 && barrierId <= 1742013005)) {
+    const CB = require('./collab');
+    CB.setSelectedTeam(CB.copyTypeId(barrierId), lastId);
+    saveState();
+  }
   if (isGlast) {
     const meta = (AE.glastStageOf(barrierId) || {}).meta;
     const fightId = meta ? AE.glastNextFight(meta) : 0;
@@ -1832,12 +1861,19 @@ m_move_dst_tos(conn) {
 },
 // 点战斗按钮/自动战斗：客户端 m_copy_fight_prepare_tos(copy_id) → 回编队加载战斗场景
 m_copy_fight_prepare_tos(conn, obj) {
-  const lastId = (S.mapState && S.mapState.lastId) || 1;
+  const reqPrepareId = Number(obj && obj.copy_id) || 0;
+  const CB = require('./collab');
+  const lastId = (S.mapState && S.mapState.lastId)
+    || (reqPrepareId > 0 ? CB.selectedTeamOfType(CB.copyTypeId(reqPrepareId)) : 0)
+    || 1;
   const AE = require('./act_extra');
-  const stage = AE.glastStageOf(Number(obj && obj.copy_id) || 0);
+  const stage = AE.glastStageOf(reqPrepareId);
   // 少女终末：lever 面板「开始探索/继续探索」与周回面板「出击」都发本协议（无小地图，直接布阵）。
   // 主线战斗点取**下一个未击败点**（客户端请求的是 now_copy 标记，与真实待打点可能错开一格）
   if (stage) {
+    const glastTeam = (S.mapState && S.mapState.barrierId === stage.base && S.mapState.lastId)
+      || CB.selectedTeamOfType(CB.copyTypeId(stage.base))
+      || lastId;
     if (stage.meta.type === 'main') {
       const fightId = AE.glastNextFight(stage.meta);
       if (!fightId || !AE.glastMainEntryOk(stage.base)) {
@@ -1846,29 +1882,31 @@ m_copy_fight_prepare_tos(conn, obj) {
         return;
       }
       S.mapState = {
-        barrierId: stage.base, lastId, pos: 0, fighting: 0, zone: 0, defeated: [],
-        use_team_ids: (S.mapState && S.mapState.use_team_ids) || [lastId],
+        barrierId: stage.base, lastId: glastTeam, pos: 0, fighting: 0, zone: 0, defeated: [],
+        use_team_ids: (S.mapState && S.mapState.barrierId === stage.base && S.mapState.use_team_ids) || [glastTeam],
       };
       AE.glastPushEnter(conn, stage.base); // 刷新"当前活动关"与 lever 进度（重登/服务重启后也能自愈）
-      pushFightPrepare(conn, fightId, lastId);
+      pushFightPrepare(conn, fightId, glastTeam);
       return;
     }
     if (AE.glastNormalRemain(stage.base) <= 0) { // 周回次数为 0：客户端本地也会拦，这里兜底
       conn.sendToc('m_common_reply_toc', { proto_id: 0 });
       return;
     }
-    S.mapState = { barrierId: stage.base, lastId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [lastId] };
-    pushFightPrepare(conn, stage.base, lastId);
+    S.mapState = { barrierId: stage.base, lastId: glastTeam, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [glastTeam] };
+    pushFightPrepare(conn, stage.base, glastTeam);
     return;
   }
-  const reqPrepareId = Number(obj && obj.copy_id) || 0;
   if (reqPrepareId >= 1742010100 && reqPrepareId <= 1742013005) {
     const base = Math.floor(reqPrepareId / 100) * 100;
+    const fTeam = (S.mapState && S.mapState.barrierId === base && S.mapState.lastId)
+      || CB.selectedTeamOfType(CB.copyTypeId(base))
+      || lastId;
     S.mapState = {
-      barrierId: base, lastId, pos: 0, fighting: 0, zone: 0, defeated: [],
-      use_team_ids: (S.mapState && S.mapState.use_team_ids) || [lastId],
+      barrierId: base, lastId: fTeam, pos: 0, fighting: 0, zone: 0, defeated: [],
+      use_team_ids: (S.mapState && S.mapState.barrierId === base && S.mapState.use_team_ids) || [fTeam],
     };
-    pushFightPrepare(conn, reqPrepareId, lastId);
+    pushFightPrepare(conn, reqPrepareId, fTeam);
     log(`[act] 天外来客布阵 prepare barrier=${base} fight=${reqPrepareId}`);
     return;
   }
@@ -1893,7 +1931,9 @@ m_copy_fight_tos(conn, obj) {
       return;
     }
     if (!(S.mapState && S.mapState.barrierId === stage.base)) {
-      S.mapState = { barrierId: stage.base, lastId: 1, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [1] };
+      const CB = require('./collab');
+      const gt = CB.selectedTeamOfType(CB.copyTypeId(stage.base)) || 1;
+      S.mapState = { barrierId: stage.base, lastId: gt, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [gt] };
     }
     S.mapState.fightId = fightId;
     const one = mapCfg().waves[reqId] || [];
@@ -1911,7 +1951,9 @@ m_copy_fight_tos(conn, obj) {
   if (reqId >= 1742010100 && reqId <= 1742013005) {
     const base = Math.floor(reqId / 100) * 100;
     if (!(S.mapState && S.mapState.barrierId === base)) {
-      S.mapState = { barrierId: base, lastId: 1, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [1] };
+      const CB = require('./collab');
+      const ft = CB.selectedTeamOfType(CB.copyTypeId(base)) || 1;
+      S.mapState = { barrierId: base, lastId: ft, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [ft] };
     }
     S.mapState.fightId = fightId;
     S.fightState = {
@@ -1964,9 +2006,9 @@ m_fight_cancel_tos(conn, obj) {
   // ownerConn 在 m_copy_fight_tos / start_tos / select_tos 都会写成发起连接；
   // 旧 owner 连接已关闭（切后台重连）时本连接接管，走与正常放弃完全相同的收尾。
   const inBattleHere = !!(st && (st.ownerConn === conn || fightOwnerStale(st)));
-  // 塔战/幻梦战有各自独立会话（S.towerFight / S.dreamFight），它们的放弃走同一客户端协议；
+  // 塔战/幻梦战/神迹演武有各自独立会话（S.towerFight / S.dreamFight / S.miracleFight），它们的放弃走同一客户端协议；
   // 此时绝不碰 S.mapState（可能是玩家主线探索到一半的进度）
-  const otherSession = !!(S.towerFight || S.dreamFight);
+  const otherSession = !!(S.towerFight || S.dreamFight || S.miracleFight);
   // 回包先行：客户端 m_fight_cancel_toc 同步退出战斗场景并派发 CLEAR_SCENE；
   // 后续 m_map_enter_toc 必须排在它之后，否则刚建好的地图会被 CLEAR_SCENE 冲掉
   //（一百二十五/八十二"第二战无法开始"的同族时序坑）。
@@ -2025,6 +2067,12 @@ m_fight_cancel_tos(conn, obj) {
     log(`[fight] 放弃战斗 fight_id=${fightId}（非本连接实战，保留地图进度 map=${ms.barrierId}）`);
     return;
   }
+  if (cfg && cfg.mazeCopy) {
+    // 晨曦之终迷宫战撤退：记录残血/PP，清 pendingBattle，保留 S.mazeState.run 与编队锁（待客户端 m_maze_enter_tos 返图）
+    require('./maze').onMazeBattleAbort(st);
+    log(`[fight] 迷宫战斗撤退 fight_id=${fightId}（保留迷宫探索会话与星砂，已保存 HP/PP）`);
+    return;
+  }
   if (ms) releaseMapSession(conn, `放弃战斗(无小地图) fight_id=${fightId}`);
   log(`[fight] 放弃战斗 fight_id=${fightId}（无小地图关卡/无会话，仅清会话）`);
 },
@@ -2068,6 +2116,11 @@ m_fight_give_up_tos(conn, obj) {
     mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
   });
   conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId, result: 0 });
+  if (mapCfg().mazeCopy) {
+    require('./maze').onMazeBattleAbort(st);
+    log(`[fight] 放弃迷宫战斗 fight_id=${fightId} copy=${copyId}（LOSE 结算包已发，保留迷宫探索会话）`);
+    return;
+  }
   releaseMapSession(conn, `放弃战斗 fight_id=${fightId}`);
   log(`[fight] 放弃战斗 fight_id=${fightId} copy=${copyId}（LOSE 结算包已发，出战队伍已释放）`);
 },
@@ -2179,6 +2232,7 @@ m_fight_skill_select_tos(conn, obj) {
       mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
     });
     conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId, result: 0 });
+    if (mapCfg().mazeCopy) require('./maze').onMazeBattleAbort(st);
     return;
   }
   // 手动选择：val>0 = 技能id，type = 目标格 brief_pos（ FightModule.toSelSkill 同源编码）
@@ -2817,6 +2871,7 @@ m_fight_skill_select_tos(conn, obj) {
       S.mapState.fighting = 0;
       conn.sendToc('m_map_fighting_monster_toc', { monster_id: 0 }); // 解除敌人头顶"战斗中"气泡
     }
+    if (mapCfg().mazeCopy) require('./maze').onMazeBattleAbort(st);
     log(`[fight] 波${st.batch || 1} 我方全灭，战败（LOSE 结算包已随发）`);
     return;
   }
@@ -3032,24 +3087,32 @@ function onBattleWon(conn, fightId, st) {
     advanceMissions(conn, { passLevel: '曜日', dailyCopy: cfg.dailyCopy.chapterName, kill: dailyKills });
     // 活动扩展事件：战斗胜利 + 击杀 + 曜日通关（act_extra.js 世界树/绫音/拼图/集结等）
     try { require('./act_extra').actEvent(conn, 'battle', 1, null); require('./act_extra').actEvent(conn, 'kill', dailyKills, null); require('./act_extra').actEvent(conn, 'dailyCopy', 1, null); } catch (e) { /* 忽略 */ }
-    require('./achievement').onBattleStats(st, cfg); // 击杀/最大单Hit（曜日引擎同源）
+    require('./achievement').settleAchievementStats(st, { barrierId, isBoss: false, isMainStory: false }); // 击杀/最大单Hit/28xxx（曜日引擎同源）
+    require('./achievement').pushUpdates(conn);
     saveState();
     return;
   }
-  // 唤灵殿堂（dareCopy）：战胜记账 + 28xxx 累计伤害，掉落走首通/每周两条领取链
+  // 唤灵殿堂（dareCopy）：战胜记账 + 28xxx 誓灵挑战 + 21003 幼儿园大冒险，掉落走首通/每周两条领取链
   if (cfg.dareCopy) {
-    require('./achievement').onBattleStats(st, cfg);
+    require('./achievement').settleAchievementStats(st, { barrierId, isBoss: false, isMainStory: false });
     require('./dare').settleRewards(conn, copyId, st);
     st.itemRewards = [];
     st.silverReward = 0; // 奖励走首通/每周领取链，战斗结算面板不掉落
     saveState();
     return;
   }
-  // 成就战斗统计（主线）：击杀/按属性击杀/最大单Hit/通关N-4计数（含史莱喵通关）
-  require('./achievement').onBattleStats(st, cfg);
+  // 晨曦之终·冥黯之始（mazeCopy）：结算星砂/随机SR展开/区限定誓灵/事件推进/续航 HP&PP，不走主线地图推进
+  if (cfg.mazeCopy) {
+    require('./achievement').settleAchievementStats(st, { barrierId, isBoss: false, isMainStory: false });
+    require('./maze').settleBattleWon(conn, copyId, st, cfg);
+    saveState();
+    return;
+  }
   // 主线双倍（主线页 togDouble 开着且有持有次数）：**按整关通关扣 1 次**，本次结算全部奖励 ×2。
   // 粒度是本地服口径——一关有 5~6 个战斗点，按场扣会让 10 次双倍两关烧完（见 handlers/story_reward.js）
   const isMainStory = chapterOfBarrier(barrierId) > 0; // EX 关=0（同上，勿用区间+取模判主线）
+  // 成就战斗统计（主线）：击杀/按属性击杀/最大单Hit/28xxx/主线BOSS通关计数（24xxx/25xxx/21xxx/生涯#4）
+  require('./achievement').settleAchievementStats(st, { barrierId, isBoss, isMainStory });
   // 双倍：EX 关也吃（客户端 CopyPlanPanel spDouble = isMainCopy && isUseDouble，isMainCopy 只认
   // 类型 1 → EX 关显示双倍角标 ⇒ 服务端必须同样生效，否则"角标亮了奖励没翻倍"；粒度同主线=整关通关扣 1 次。
   // 但主线专属的章解锁/首通红点仍排除 EX（isMainStory 不含 EX，见下）
@@ -3305,6 +3368,7 @@ function onBattleWon(conn, fightId, st) {
   } else {
     saveState();
   }
+  require('./achievement').pushUpdates(conn);
 }
 
 // 通用兜底：任何未处理的 *_tos 若存在同名 *_toc 则回默认填充。

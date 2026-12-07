@@ -360,12 +360,13 @@ const POSITIVE_BUFF_IDS = new Set([10690]); // 10690 心神凝聚（暴击+2）
 const ABNORMAL_BUFF_IDS = new Set([50001, 50002, 50003, 50004, 50005, 50007]);
 function abnormalImmuneConsume(tar) {
   if (!tar) return false;
+  if (tar.bossImmuneStatus) return true; // 晨曦之终 BOSS 免异常（拉 Lv75+/荷鲁斯 Lv75+/奥西里斯）
   if ((tar.noAbnormalRounds || 0) > 0) return true;
   if ((tar.abnormalImmuneCharges || 0) > 0) { tar.abnormalImmuneCharges -= 1; return true; }
   return false;
 }
 function abnormalWindowBlocked(tar, buffId) {
-  return !!tar && ABNORMAL_BUFF_IDS.has(Number(buffId)) && (tar.noAbnormalRounds || 0) > 0;
+  return !!tar && ABNORMAL_BUFF_IDS.has(Number(buffId)) && ((tar.noAbnormalRounds || 0) > 0 || !!tar.bossImmuneStatus);
 }
 function abnormalBlocked(tar, buffId) {
   if (!tar || !ABNORMAL_BUFF_IDS.has(Number(buffId))) return false;
@@ -485,7 +486,7 @@ function gainStat(unit, prop, delta, ctx) {
     return 0; // 10336 暗夜主宰：夜晚/夜幕下不因自身技能效果降能力（自身技能 id 命中才免）
   }
   if (d < 0) {
-    if ((unit.statDownImmuneRounds || 0) > 0) return 0;                       // 10329 简单维修
+    if ((unit.statDownImmuneRounds || 0) > 0 || unit.bossImmuneDebuff) return 0; // 10329 简单维修 / 晨曦之终拉 Lv80 能力不可下降
     if ((unit.shieldImmuneRounds || 0) > 0 && (Number(unit.shield) || 0) > 0) return 0; // 10374 母河庇佑
     if ((unit.debuffDoubleRounds || 0) > 0) d *= 2;                           // 10409 高温烘烤
   } else if (d > 0) {
@@ -3878,7 +3879,7 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     // 旧实现把 0 当 0% 导致惩戒/终结之刃/深渊狱火/绝地反击 100% miss（2026-10-05 修复）。
     // 陨石暴击（10121）：上一回合该技能未命中 → 本回合同技能必中（miss 时记 nextSureHit）。
     const missSureHit = !!(actor.nextSureHit && actor.nextSureHit.round === currentRound && actor.nextSureHit.skillId === cfg.id);
-    const isSureHit = isWeatherSureHit || isForceHit || missSureHit || (elementExBeh && elementExBeh.sureHit) || Number(cfg.hitRate) === 0;
+    const isSureHit = isWeatherSureHit || isForceHit || missSureHit || (elementExBeh && elementExBeh.sureHit) || Number(cfg.hitRate) === 0 || !!actor.bossAlwaysHit;
     // 圣器命中修正（百分点）：受击方幻象帽族「以其为目标的技能，命中率降低N%」→ relicDodgeBonus；
     // 攻击方乌加特之眼「攻击技能的命中率提升N%」→ relicHitBonus。两者直接加在命中率上（不是等级）。
     const relicDodgeDown = Number(t.relicDodgeBonus) || 0;
@@ -5457,6 +5458,9 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
     let pendingAbsorbHeal = 0;
     let pendingThumbelinaHeal = 0;
     let pendingUbboHeal = 0;
+    if (t.bossImmuneNature && Number(cfg.nature) === Number(t.bossImmuneNature) && hurt > 0) {
+      hurt = 0; // 晨曦之终 BOSS 属性免疫（拉免光 5 / 荷鲁斯免风 3 / 奥西里斯免暗 6）
+    }
     if (absorbNature != null && Number(cfg.nature) === absorbNature && hurt > 0) {
       hurt = 0;
       if (t.talent === 20430) {
@@ -7555,6 +7559,19 @@ function settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState) 
           change_type: 200000,
           change_value: [heal],
           remove_round: 0,
+        });
+      }
+    }
+    // 晨曦之终奥西里斯 Lv100「冥王的秘药 3.0」：造成伤害回复 35% 生命（静默 60120，零客户端特性报错）
+    if (actor.bossLifesteal && actor.bossLifesteal > 0 && hurt > 0 && actor.hp > 0) {
+      const maxH = actor.maxHp || (actor.attrs && actor.attrs.hp) || actor.hp;
+      const bHeal = Math.min(maxH - actor.hp, Math.max(1, Math.round(hurt * actor.bossLifesteal)));
+      if (bHeal > 0) {
+        actor.hp += bHeal;
+        wakeEffects.push({
+          trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [actor.id],
+          src_type: 3, src_id: 60120, id: 60120, effect_phase: phase,
+          change_type: 200000, change_value: [bHeal], remove_round: 0,
         });
       }
     }

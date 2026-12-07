@@ -6,7 +6,7 @@ namespace PsLocalServer
 {
     public class BootUi
     {
-        private const string VERSION_TEXT = "V1.0.0-arm64";
+        private const string VERSION_TEXT = "V1.1.0";
         private const float POSTER_ALPHA = 0.40f;
         private static readonly string[] POSTER_NAMES = {
             "Loading", "Loading1", "Loading2", "Loading3", "Loading4", "Loading5",

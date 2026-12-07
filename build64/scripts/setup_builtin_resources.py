@@ -338,13 +338,16 @@ def main():
             f.write(content)
         print(f'  [SHD] {rel}')
 
-    # 3. App icon 512px PNG for Unity PlayerSettings
-    from PIL import Image
+    # 3. App icon 512px PNG for Unity PlayerSettings (reuse existing PNG when PIL is unavailable)
     icon_src = os.environ.get('FZZL_ICON_SRC', os.path.join(ROOT, 'icon.webp'))
+    icon_dst = os.path.join(PROJ, 'Assets', 'Editor', 'AppIcon512.png')
     if os.path.isfile(icon_src):
-        icon_dst = os.path.join(PROJ, 'Assets', 'Editor', 'AppIcon512.png')
-        Image.open(icon_src).convert('RGBA').resize((512, 512), Image.LANCZOS).save(icon_dst, 'PNG')
-        print(f'  [ICO] {icon_dst} (512x512)')
+        if os.path.isfile(icon_dst):
+            print(f'  [ICO] Reusing existing {icon_dst} (512x512)')
+        else:
+            from PIL import Image
+            Image.open(icon_src).convert('RGBA').resize((512, 512), Image.LANCZOS).save(icon_dst, 'PNG')
+            print(f'  [ICO] {icon_dst} (512x512)')
 
     print('== setup_builtin_resources DONE')
 

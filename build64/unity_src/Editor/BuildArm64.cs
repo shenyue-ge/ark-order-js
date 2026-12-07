@@ -20,7 +20,7 @@ public static class BuildArm64
             ConfigureNativePlugins();
             ConfigureBuiltinResources();
             ConfigureAlwaysIncludedShaders();
-            ConfigurePlayerSettings("方舟指令", "1.0.0-omega", 120000);
+            ConfigurePlayerSettings("方舟指令", "1.1.0", 120001);
 
             string scenePath = CreateMainScene();
             string build64Dir = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));

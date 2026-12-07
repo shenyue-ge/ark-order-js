@@ -469,12 +469,12 @@ const handlers = {
     });
   },
 
-  // ==== 编队选择记忆（CopyPlanPanel 选择队伍后必发；daily_copy echo 基础上记 team_id）====
+  // ==== 编队选择记忆（CopyPlanPanel 选择队伍后必发；全库唯一注册点，写入 S.collabState.selTeam[copyType]）====
   m_team_template_select_tos(conn, obj) {
     const copyType = Number((obj && obj.copy_type) || 0);
     const copyKey = Number((obj && obj.copy_key) || 0);
     const teamId = Number((obj && obj.team_id) || 1);
-    st().selTeam[copyType || copyKey || 'def'] = teamId;
+    if (copyType > 0) setSelectedTeam(copyType, teamId);
     // 主线存活会话的中途换队跟随（二百八十二·续 C）：地图「更换队伍」按钮循环 nowTeamList 发本
     // 协议（AdventureMapPanel.onClickBtnChange），此前只回显——S.mapState.lastId 不更新 ⇒ 后续
     // 体力/战斗/结算全读旧队。仅当：会话存活（locked=init_barrier 出击的会话）∧ copy_type=1
@@ -486,7 +486,7 @@ const handlers = {
       S.mapState.lastId = teamId;
       log(`[map] 会话内换队：barrier=${S.mapState.barrierId} → team ${teamId}`);
     }
-    saveState();
+    if (copyType > 0) saveState();
     conn.sendToc('m_team_template_select_toc', { copy_type: copyType, copy_key: copyKey, team_id: teamId });
   },
 
@@ -595,9 +595,23 @@ function entryOk(conn, copyId, cfg) {
   }
   return true;
 }
+function copyTypeId(copyId) {
+  return Math.floor(Number(copyId) / 1000000) % 10000;
+}
+function selectedTeamOfType(copyType) {
+  const ct = Number(copyType) || 0;
+  if (ct <= 0) return 0;
+  const tid = Number(st().selTeam[ct]) || 0;
+  return tid > 0 ? tid : 0;
+}
+function setSelectedTeam(copyType, teamId) {
+  const ct = Number(copyType) || 0;
+  const tid = Number(teamId) || 0;
+  if (ct <= 0 || tid <= 0) return;
+  st().selTeam[ct] = tid;
+}
 function selTeamOf(copyId) {
-  const s = st();
-  return Number(s.selTeam[Math.floor(Number(copyId) / 1000000)] || s.selTeam.def || 0) || 0;
+  return selectedTeamOfType(copyTypeId(copyId));
 }
 
 // m_copy_fight_tos 的 collab 分支：校验 → 扣费 → 合成 mapState → 委托 map_fight 建会话
@@ -605,11 +619,16 @@ function enterFight(conn, copyId, cfg, obj) {
   const meta = cfg.collab;
   const s = st();
   if (!entryOk(conn, copyId, cfg)) return;
-  const teamId = selTeamOf(copyId) || 1;
   // 体力只扣一次：init_barrier/prepare 路径已付（collabPaid），直接 toFight 的新会话在这里付；
   // 达拉崩吧（lty-*）地图内接敌官方不扣体力
   const isLty = meta.family === 'lty-dragon' || meta.family === 'lty-princess';
-  const reuse = (S.mapState && S.mapState.barrierId === copyId && S.mapState.collabPaid) || isLty;
+  const reusePaid = !!(S.mapState && S.mapState.barrierId === copyId && S.mapState.collabPaid);
+  const reuse = reusePaid || isLty;
+  // 优先读 selTeam[copyType]（init_barrier 已同步写入，布阵页切队会实时覆盖它）；
+  // 若 selTeam 无记录则回落当前付费/lty 会话的 S.mapState.lastId，最后回落 1
+  const teamId = selectedTeamOfType(copyTypeId(copyId))
+    || (reuse && Number(S.mapState && S.mapState.lastId))
+    || 1;
   if (!reuse && !require('./vit').spendSortieVit(conn, teamId)) return;
   if (meta.family === 'bili-ex') {
     if (L.getScore(C.BILI_CHIP_SCORE) < C.BILI_COST_CHIP) {
@@ -617,7 +636,16 @@ function enterFight(conn, copyId, cfg, obj) {
     }
     L.addScore(conn, C.BILI_CHIP_SCORE, -C.BILI_COST_CHIP);
   }
-  S.mapState = { barrierId: copyId, lastId: teamId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [teamId], collabPaid: 1 };
+  // 命中同关已付/已锁会话时合并更新，保留 init_barrier 登记的 locked / use_team_ids / battleBitIds，
+  // 防止整对象覆写导致 settleCollab → pushTeamReset 释放错队、原选队伍锁与战斗位 8 泄漏
+  if (reusePaid || (S.mapState && S.mapState.barrierId === copyId && S.mapState.locked)) {
+    S.mapState = Object.assign({}, S.mapState, {
+      barrierId: copyId, lastId: teamId, pos: 0, fighting: 0, zone: 0,
+      defeated: [], paused: false, pausedBy: null, collabPaid: 1,
+    });
+  } else {
+    S.mapState = { barrierId: copyId, lastId: teamId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [teamId], collabPaid: 1 };
+  }
   saveState();
   require('./map_fight').handlers.m_copy_fight_tos(conn, obj); // waves[copyId] 命中合成配置 → 建 fight 会话
   log(`[collab] 开战 ${meta.name}（${copyId}）family=${meta.family} team=${teamId}${meta.family === 'bili-ex' ? ' 芯片-' + C.BILI_COST_CHIP : ''}`);
@@ -849,5 +877,5 @@ function engineBuffs() {
 module.exports = {
   handlers, st, settleCollab, entryOk, barrierSetOf, clearChapter, chapterVal, openStarNum,
   sendPlanetarianInfo, collabMissionEvent, engineBuy, engineBuffs, grantServant, grantPair,
-  ltyState, getLtyObjList,
+  ltyState, getLtyObjList, copyTypeId, selectedTeamOfType, setSelectedTeam, selTeamOf,
 };

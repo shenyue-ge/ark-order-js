@@ -25,7 +25,13 @@ const MF = require('./map_fight');
 //   262014「副本次数不足」= 今日 2 次用完（262xxx 正是副本/体力码段）
 const ERR_NOT_OPEN = 64;
 const ERR_LEVEL = 19;
+const ERR_TEAM_EMPTY = 262003;
+const ERR_MAIN_FIGHTING = 262007;
 const ERR_TIMES = 262014;
+
+const isMainMapLocked = () => !!(
+  S.mapState && S.mapState.locked && Array.isArray(S.mapState.use_team_ids) && S.mapState.use_team_ids.length > 0
+);
 
 function st() {
   if (!S.dailyCopyState) S.dailyCopyState = { day: '', times: {}, cleared: [], forceOpen: 0 };
@@ -171,15 +177,6 @@ m_copy_barrier_info_tos(conn, obj) {
   log(`[daily] 关卡列表：${barriers.length}/9 关（指挥官 Lv${lv}，门槛 0/25/40）`
     + ` 已通关 [${s.cleared.join(',') || '无'}]`);
 },
-// 编队选择（进曜日副本前必发；不应答则永远开不了布阵面板）。
-// 回显三字段即可——客户端 FormationModule 只用它做"已拉过该副本编队"的缓存标记
-m_team_template_select_tos(conn, obj) {
-  const copyType = Number((obj && obj.copy_type) || 0);
-  const copyKey = Number((obj && obj.copy_key) || 0);
-  const teamId = Number((obj && obj.team_id) || 1);
-  conn.sendToc('m_team_template_select_toc', { copy_type: copyType, copy_key: copyKey, team_id: teamId });
-  log(`[daily] 编队选择回显 copy_type=${copyType} copy_key=${copyKey} team=${teamId}`);
-},
 // 出战：曜日 copy_id → 本模块校验并扣次数/体力，然后**委托 map_fight** 建 fight 会话。
 // 非曜日 copy_id 回落 dream（它再回落 map_fight）——三个模块在 start.js 里串成
 // map_fight → dream → daily_copy 一条链，本模块装配在最后，所以回落必须显式点到 dream，
@@ -190,23 +187,29 @@ m_copy_fight_tos(conn, obj) {
   if (!cfg) return require('./dream').handlers.m_copy_fight_tos(conn, obj);
   const s = st();
   const err = (code, why) => { conn.sendToc('m_common_error_toc', { code }); log(`[daily] 拒绝（${code}）：${why}`); };
+  if (isMainMapLocked()) return err(ERR_MAIN_FIGHTING, `主线副本正在进行中（barrier=${S.mapState.barrierId}）`);
   if (!isFuncOpen()) return err(ERR_NOT_OPEN, '曜日副本未解锁（需通关 2-3）');
   if (!openChapters().includes(cfg.chapter)) {
     return err(ERR_NOT_OPEN, `${D.DAILY_CHAPTERS[cfg.chapter].name} 今日未开放（开放日 ${D.DAILY_CHAPTERS[cfg.chapter].openDays.join('/')}）`);
   }
   if (roleLevel() < cfg.minLv) return err(ERR_LEVEL, `${cfg.name} 需指挥官 Lv${cfg.minLv}（当前 Lv${roleLevel()}）`);
   if (remainTimes(cfg.chapter) <= 0) return err(ERR_TIMES, `${D.DAILY_CHAPTERS[cfg.chapter].name} 今日次数已用完`);
+  // 选队：曜日不走 init_barrier，由 CopyPlanPanel 切队经 m_team_template_select_tos(copy_type=2) 写入 selTeam[2]；
+  // 必须先按 buildFormation 判空（拦 262003），防止未初始化的自由编队 501~534 在 vit.sortieCost 回落按 1 队错扣体力
+  const teamId = require('./collab').selectedTeamOfType(2) || 1;
+  const bf = require('./servant').buildFormation(teamId, S.formations[teamId]);
+  const members = [...(bf.field || []), ...(bf.bench || [])].filter(id => Number(id) > 0);
+  if (!members.length) return err(ERR_TEAM_EMPTY, `曜日编队 ${teamId} 为空`);
   // 体力：与主线出击同口径（出战队伍 costVit 之和；不足时 spendSortieVit 已回 262006"体力不足"）
-  const lastId = Number((S.mapState && S.mapState.lastId)) || 1;
-  if (!require('./vit').spendSortieVit(conn, lastId)) return;
+  if (!require('./vit').spendSortieVit(conn, teamId)) return;
   s.times[cfg.chapter] = usedTimes(cfg.chapter) + 1;
   // 战斗上下文：曜日无小地图，这里手工把 mapState 指到合成关卡配置上，
   // 让 map_fight 的 mapCfg()/waves[copyId] 命中 DAILY_MAP_CONFIGS（fighting=0 → 结算不走地图推进）
-  S.mapState = { barrierId: copyId, lastId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [lastId] };
+  S.mapState = { barrierId: copyId, lastId: teamId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [teamId] };
   saveState();
   pushDailyTimesUpdate(conn, cfg.chapter);
   log(`[daily] 进入 ${cfg.name}（${copyId}）：${D.DAILY_CHAPTERS[cfg.chapter].name} 第${cfg.tier}关`
-    + ` 敌方 lv${cfg.suggestLv} × ${cfg.rounds} 波，本日次数 ${usedTimes(cfg.chapter)}/${D.DAILY_TIMES_MAX}`);
+    + ` 队伍=${teamId} 敌方 lv${cfg.suggestLv} × ${cfg.rounds} 波，本日次数 ${usedTimes(cfg.chapter)}/${D.DAILY_TIMES_MAX}`);
   MF.handlers.m_copy_fight_tos(conn, obj);
 },
   },

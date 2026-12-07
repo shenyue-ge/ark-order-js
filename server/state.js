@@ -139,6 +139,8 @@ const freshState = () => ({
   // claimedFirst=已领首通、claimedTiers={章:已领档}、gotItems=本周已领项、lastTeam=dare 编队槽、
   // spirit={誓灵id:{val,at}}（元气：上限100、每3分钟回1）
   dareState: null,
+  // 晨曦之终·冥黯之始金字塔迷宫（handlers/maze.js）：chapters/eventNum/vitSandRem/vitTicketRem/run
+  mazeState: null,
   // 成就（handlers/achievement.js）：claimed=已领 id、claimTime、counters=增量计数器
   // （kills/killsNature/barrierClears/slimeClears/dareDamage/summons/...）、snapshot=上次下发态
   achvState: null,
@@ -147,6 +149,10 @@ const freshState = () => ({
   // team={slots{1-12:誓灵id}, savedHp{誓灵id:{hp,skillsState}}, fromBarrier}（HP 跨层冻结）
   towerState: null,
   towerRecords: null, // 塔战录像库（回放/战果；LRU 10 场）
+  // 神迹演武（handlers/miracle.js，功能5 通关2-2）：seasonId/seasonEndTime/battleScore/claimedTitles/
+  // times/timesDay/lastRefreshMs/rivals/totalBattles/totalWins/maxTitleId/lastSeasonScore/lastSeasonRank/lastSeasonBoard
+  miracleState: null,
+  miracleRecords: null, // 神迹演武录像库（LRU 5 场，拆顶层对标 towerRecords）
   // 新手引导（handlers/guide.js + data/guide_data.js）：done=已上报完成的引导组、last=last_guide_id。
   // **null = 老档/已全部完成**（登录下发空未完成列表 + last=53）；新建账号在 useAccount 里
   // 显式置 {done:[], last:0} 让客户端跑完整新手链（视频/剧情/首战教学/自设名/选灵/二战/……）
@@ -174,6 +180,7 @@ const freshState = () => ({
   mapProgress: { maps: {} },
   mapState: null, fightState: null, nextFightId: 1,
   dreamFight: null, // 幻梦战会话态（不落盘，与 fightState 同性质）
+  miracleFight: null, // 神迹演武战斗会话态（不落盘，与 fightState/dreamFight 同性质）
   // 信件（handlers/letter.js）：createTime=注册时刻（useAccount created 时落）、
   // letters={id,code,state,lock,claimed,time,sender,title,text,fixed,goods}、
   // fixed=2 的公益信**存档不落正文**（发送瞬间从 letter_post.bin 解码，防明文扫描）
@@ -691,6 +698,13 @@ function loadState() {
       if (!Array.isArray(S.dareState.gotItems)) S.dareState.gotItems = [];
       if (!S.dareState.spirit) S.dareState.spirit = {};
     }
+    if (s.mazeState && typeof s.mazeState === 'object') {
+      S.mazeState = s.mazeState;
+      if (!S.mazeState.chapters || typeof S.mazeState.chapters !== 'object') S.mazeState.chapters = {};
+      if (!Number.isFinite(S.mazeState.eventNum)) S.mazeState.eventNum = 0;
+      if (!Number.isFinite(S.mazeState.vitSandRem)) S.mazeState.vitSandRem = 0;
+      if (!Number.isFinite(S.mazeState.vitTicketRem)) S.mazeState.vitTicketRem = 0;
+    }
     if (s.achvState) {
       S.achvState = s.achvState;
       if (!Array.isArray(S.achvState.claimed)) S.achvState.claimed = [];
@@ -707,6 +721,23 @@ function loadState() {
       S.towerRecords = s.towerRecords;
       const dropped = scrubBadTowerRecords();
       if (dropped) log(`[tower] 存量录像自愈：丢弃 ${dropped} 场（回合帧引用了未宣告的单位）`);
+    }
+    if (s.miracleState && typeof s.miracleState === 'object') {
+      S.miracleState = s.miracleState;
+      if (!Number.isFinite(Number(S.miracleState.seasonId)) || Number(S.miracleState.seasonId) < 1) S.miracleState.seasonId = 1;
+      if (!Number.isFinite(Number(S.miracleState.battleScore)) || Number(S.miracleState.battleScore) < 0) S.miracleState.battleScore = 0;
+      if (!Array.isArray(S.miracleState.claimedTitles)) S.miracleState.claimedTitles = [];
+      if (!Array.isArray(S.miracleState.rivals)) S.miracleState.rivals = [];
+      if (!Number.isFinite(Number(S.miracleState.times)) || Number(S.miracleState.times) < 0) S.miracleState.times = 10;
+      if (!Number.isFinite(Number(S.miracleState.totalBattles))) S.miracleState.totalBattles = 0;
+      if (!Number.isFinite(Number(S.miracleState.totalWins))) S.miracleState.totalWins = 0;
+      if (!Number.isFinite(Number(S.miracleState.maxTitleId)) || Number(S.miracleState.maxTitleId) < 1) S.miracleState.maxTitleId = 1;
+      if (!Number.isFinite(Number(S.miracleState.lastSeasonScore))) S.miracleState.lastSeasonScore = 0;
+      if (!Number.isFinite(Number(S.miracleState.lastSeasonRank))) S.miracleState.lastSeasonRank = 0;
+      if (!Array.isArray(S.miracleState.lastSeasonBoard)) S.miracleState.lastSeasonBoard = [];
+    }
+    if (s.miracleRecords && typeof s.miracleRecords === 'object') {
+      S.miracleRecords = s.miracleRecords;
     }
     // 新手引导：null = 老档（全部完成口径）；有值则补形状（done 数组/last 数字）
     if (s.guideState) {
@@ -1162,8 +1193,10 @@ function loadState() {
       while (out.length < 3) out.push(0);
       return out;
     };
+    const { LINEUP_POS, normPositions } = require('./data/lineup_data');
     const same3 = (a, b) => Array.isArray(a) && a.length === 3 && a.every((v, i) => Number(v) === b[i]);
     let compactedTeams = 0;
+    let healedPosTeams = 0;
     for (const idx of Object.keys(S.formations)) {
       const f = S.formations[idx];
       if (!f || typeof f !== 'object') continue;
@@ -1181,10 +1214,18 @@ function loadState() {
         const nfb = compact3(f.fight_bench);
         if (!same3(f.fight_bench, nfb)) { f.fight_bench = nfb; changed = true; }
       }
+      if (Array.isArray(f.positions)) {
+        const staticLineup = LINEUP_POS[Number(f.lineup)] ? Number(f.lineup) : 1;
+        const npos = normPositions(f.positions, staticLineup);
+        if (!same3(f.positions, npos)) { f.positions = npos; healedPosTeams++; dirtySave = true; }
+      }
       if (changed) { compactedTeams++; dirtySave = true; }
     }
     if (compactedTeams > 0) {
       log(`[state] 编队空洞自愈：已左对齐紧缩 ${compactedTeams} 支编队的槽位数组`);
+    }
+    if (healedPosTeams > 0) {
+      log(`[state] 编队站位自愈：已规整 ${healedPosTeams} 支编队的站位数组`);
     }
   }
   // 编队内誓灵状态历史缓存自愈（同步 S.formations[idx].servants 的 status 与 status2 为誓灵真实状态）
@@ -1312,7 +1353,7 @@ function saveState(opts) {
   }
   if (opts && opts.defer && !(opts.force)) return;
   try {
-    const payload = JSON.stringify({ servants: S.servants, helperIdList: S.helperIdList, formations: S.formations, bagSizes: S.bagSizes, servantBagSize: S.servantBagSize || 100, mapProgress: S.mapProgress, dormState: S.dormState, skinState: S.skinState, helperState: S.helperState, themeState: S.themeState, medalState: S.medalState, mainAppLayout: S.mainAppLayout, nextServantId: S.nextServantId, bagGoods: S.bagGoods, nextGoodsId: S.nextGoodsId, musicState: S.musicState, jumpState: S.jumpState, candyState: S.candyState, roleAsset: S.roleAsset, theaterState: S.theaterState, missionState: S.missionState, familyState: S.familyState, vitState: S.vitState, lineupState: S.lineupState, arkState: S.arkState, altarState: S.altarState, shopState: S.shopState, handbookState: S.handbookState, dreamState: S.dreamState, dailyCopyState: S.dailyCopyState, exState: S.exState, storyState: S.storyState, feelingState: S.feelingState, summonState: S.summonState, dareState: S.dareState, achvState: S.achvState, towerState: S.towerState, towerRecords: S.towerRecords, guideState: S.guideState, elementActivated: S.elementActivated || 0, growState: S.growState, momentState: S.momentState, actExtraState: S.actExtraState, signState: S.signState, collabState: S.collabState, levelRewardState: S.levelRewardState, actFavorState: S.actFavorState, copyRewardState: S.copyRewardState, faithState: S.faithState, aiState: S.aiState, letterState: S.letterState, titleState: S.titleState, artworkState: S.artworkState, headState: S.headState, showTeamState: S.showTeamState, profileIntro: S.profileIntro, settings: S.settings, migrations: S.migrations, roleName: S.roleName });
+    const payload = JSON.stringify({ servants: S.servants, helperIdList: S.helperIdList, formations: S.formations, bagSizes: S.bagSizes, servantBagSize: S.servantBagSize || 100, mapProgress: S.mapProgress, dormState: S.dormState, skinState: S.skinState, helperState: S.helperState, themeState: S.themeState, medalState: S.medalState, mainAppLayout: S.mainAppLayout, nextServantId: S.nextServantId, bagGoods: S.bagGoods, nextGoodsId: S.nextGoodsId, musicState: S.musicState, jumpState: S.jumpState, candyState: S.candyState, roleAsset: S.roleAsset, theaterState: S.theaterState, missionState: S.missionState, familyState: S.familyState, vitState: S.vitState, lineupState: S.lineupState, arkState: S.arkState, altarState: S.altarState, shopState: S.shopState, handbookState: S.handbookState, dreamState: S.dreamState, dailyCopyState: S.dailyCopyState, exState: S.exState, storyState: S.storyState, feelingState: S.feelingState, summonState: S.summonState, dareState: S.dareState, mazeState: S.mazeState, achvState: S.achvState, towerState: S.towerState, towerRecords: S.towerRecords, miracleState: S.miracleState, miracleRecords: S.miracleRecords, guideState: S.guideState, elementActivated: S.elementActivated || 0, growState: S.growState, momentState: S.momentState, actExtraState: S.actExtraState, signState: S.signState, collabState: S.collabState, levelRewardState: S.levelRewardState, actFavorState: S.actFavorState, copyRewardState: S.copyRewardState, faithState: S.faithState, aiState: S.aiState, letterState: S.letterState, titleState: S.titleState, artworkState: S.artworkState, headState: S.headState, showTeamState: S.showTeamState, profileIntro: S.profileIntro, settings: S.settings, migrations: S.migrations, roleName: S.roleName });
     const dir = path.dirname(stateFile);
     fs.mkdirSync(dir, { recursive: true });
     // 同一事件链中多个 handler 可能重复调用 saveState；内容未变化时跳过重复同步写入。

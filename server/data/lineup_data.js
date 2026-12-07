@@ -46,4 +46,24 @@ function effectOfSlot(lineup, slot) {
   return out;
 }
 
-module.exports = { LINEUPS, LINEUP_POS, parseEffect, effectOfSlot };
+// 规范化阵型站位为严格 3 个不重复且属于当前阵型启用格的槽位（1-6）。
+// 单/双主力在布阵页拖拽保存后客户端只上报 1~2 格，或旧包拖拽把 lineup 洗回 1 留下跨阵型格位，
+// 统一经此函数规整，杜绝 CopyPlanView 漏渲第 3 只、briefPosOf(undefined) 崩溃与阵型加成归 0。
+function normPositions(rawPositions, lineup) {
+  const defPos = LINEUP_POS[Number(lineup)] || LINEUP_POS[1] || [1, 3, 5];
+  const out = [];
+  for (const raw of (Array.isArray(rawPositions) ? rawPositions : [])) {
+    const n = Number(raw);
+    if (defPos.includes(n) && !out.includes(n)) {
+      out.push(n);
+      if (out.length >= 3) break;
+    }
+  }
+  for (const p of defPos) {
+    if (out.length >= 3) break;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out.slice(0, 3);
+}
+
+module.exports = { LINEUPS, LINEUP_POS, parseEffect, effectOfSlot, normPositions };

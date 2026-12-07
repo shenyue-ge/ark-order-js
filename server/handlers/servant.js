@@ -79,7 +79,7 @@ function skinGainServantFlag(skinId, hadSkinBefore) {
 const { MAP_CONFIGS } = require('../data/map_configs');
 
 // 阵型启用场位表（CfgCopy.arrays，data/lineup_data.js 统一维护）：lineup 1-6 → 该阵型可站立的格子编号
-const { LINEUPS, LINEUP_POS } = require('../data/lineup_data');
+const { LINEUPS, LINEUP_POS, normPositions } = require('../data/lineup_data');
 
 // 编队对象（p_formation；客户端 updateFormationInfo 按单对象访问）
 function buildFormation(idx, saved) {
@@ -105,22 +105,9 @@ function buildFormation(idx, saved) {
   const fightBench = (rawFB && rawFB.some(id => id > 0))
     ? normSlots(rawFB.filter(id => !ffSet.has(id)))
     : bench;
-  // positions[i] = 第 i 个主力的场位格编号（1-6）；单/双主力在布阵页拖拽保存后 f.positions 长度
-  // 可能缩为 1~2，后续编队补满 3 人若不补足 3 格，CopyPlanView 会漏渲染 2/3 号且 map_fight 叠在同一格
-  const defPos = LINEUP_POS[lineup] || LINEUP_POS[1] || [1, 3, 5];
-  const posList = [];
-  for (const raw of (Array.isArray(f.positions) ? f.positions : [])) {
-    const n = Number(raw);
-    if (n >= 1 && n <= 6 && !posList.includes(n)) posList.push(n);
-  }
-  for (const p of defPos) {
-    if (posList.length >= 3) break;
-    if (!posList.includes(p)) posList.push(p);
-  }
-  for (let p = 1; posList.length < 3 && p <= 6; p++) {
-    if (!posList.includes(p)) posList.push(p);
-  }
-  const positions = posList.slice(0, 3);
+  // positions[i] = 第 i 个主力的场位格编号（1-6）；单/双主力拖拽或旧包阵型错配后统一按当前
+  // 生效阵型启用格规整为严格 3 个不重复格位，防止 CopyPlanView 漏渲 2/3 号及阵型加成归 0
+  const positions = normPositions(f.positions, lineup);
   // S.servants 始终由 field/bench 重建：客户端 getTeamCost 直接 getTeamServant(id).attr.hp，
   // 下发空 S.servants（存档缺键/脏数据）会 nil 索引崩编队界面；teamServantOf 已带满血 attr
   const fServants = field.filter(id => id > 0).map(id => teamServantOf(id, 1, idx))
@@ -1503,7 +1490,7 @@ m_role_freeshop_get_goods_tos(conn, obj) {
   } else {
     const F2 = require('../data/form2_uncovered_data');
     if (F2.isExTicket(goodsId)) {
-      // GM 商店三件「挑战券」（60000017 / 60000021 / 60000199，三百四十九）：
+      // GM 商店两件「挑战券」（60000021 / 60000199，三百五十九已把 60000017 还原为晨曦之终第三章迷宫门票 scoreId=20）：
       // 官方原为历史限时活动 form=2 门票，零客户端补丁下直接转化为恢复当日 EX 挑战已用次数（1 张=+1 次，上限 30/30）。
       // 必须先调 MF.exDaily() 完成跨天重置，再用 MF.exDailyLoginPush(conn) 整表推送（指南 C-8）。
       const MF = require('./map_fight');
@@ -1816,14 +1803,13 @@ m_role_servant_formation_tos(conn, obj) {
   const rawPos = (obj && Array.isArray(obj.positions))
     ? obj.positions.map(Number).filter(n => n >= 1 && n <= 6)
     : [];
-  const nextPos = rawPos.length ? rawPos : old.positions;
   const f = S.formations[idx] = Object.assign({}, old, {
     index: idx,
     field: nf,
     bench: nb,
     lineup: nextLineup,
+    positions: normPositions(rawPos.length ? rawPos : old.positions, nextLineup),
   });
-  if (nextPos) f.positions = nextPos;
   delete f.fight_field;
   delete f.fight_bench;
   f.servants = nf.filter(id => id > 0).map(id => teamServantOf(id, 1, idx))
@@ -1859,8 +1845,11 @@ m_role_servant_position_tos(conn, obj) {
   const wantLineup = Number(obj.lineup) || 0;
   const cur = Number(f.lineup) || 1;
   const lineup = wantLineup && unlocked.includes(wantLineup) ? wantLineup : (unlocked.includes(cur) ? cur : 1);
-  const posList = (wantLineup === 0 || wantLineup === lineup) ? (obj.brief_pos_list || []).map(Number).filter(n => n >= 1 && n <= 6) : [];
-  f.positions = posList.length ? posList : (LINEUP_POS[lineup] || LINEUP_POS[1]);
+  const acceptReqPos = (wantLineup === 0 || wantLineup === lineup);
+  const posList = acceptReqPos ? (obj.brief_pos_list || []).map(Number).filter(n => n >= 1 && n <= 6) : [];
+  // 被拒换阵型时保留生效阵型下的既有站位，统一经 normPositions 规整为严格 3 个启用格，
+  // 杜绝客户端 CopyPlanPanel.onLineupSelect 提交短数组经 FormationMgr.updatePos 覆写 VO.positions
+  f.positions = normPositions(acceptReqPos ? posList : f.positions, lineup);
   f.lineup = lineup;
   saveState();
   log(`[formation] 换阵型 team=${idx} lineup=${f.lineup} positions=[${f.positions}]`);
@@ -1993,6 +1982,8 @@ m_servant_energy_ceil_tos(conn, obj) {
   conn.sendToc('m_servant_update_toc', { new: [], update: [], del: fedIds, reward_type: 0 });
   // 被吃誓灵消失 → 名气回落（新增类型 fame=0 条目让客户端移除选人 VO）
   require('./altar').pushFameUpdates(conn);
+  // 任务推进：cond 6「进行N次能源上限提升」（日常 10012 / 周常 20007）
+  try { require('./activity').advanceMissions(conn, { energyCeil: 1 }); } catch (e) { /* 忽略 */ }
 },
 // 誓约破除（兑换商店 11 页签的"誓约破除"入口，SummonModule.toDecompose）：
 // 按官方 CfgSummon.decompose 表发金币+破碎之契（score 3，兑换商店货币）。客户端的
@@ -2045,6 +2036,9 @@ m_servant_decompose_tos(conn, obj) {
   // 删誓灵 + 名气回落推送（客户端 m_servant_decompose_toc 本身是空 handler，全靠这两个包刷新 UI）
   conn.sendToc('m_servant_update_toc', { new: [], update: [], del, reward_type: 0 });
   require('./altar').pushFameUpdates(conn);
+  // 任务推进：cond 14「进行N次誓约破除」（通用日常 10007 / 周常 20003 + 联动活动 60004，双向隔离不双计）
+  try { require('./activity').advanceMissions(conn, { oathbreak: del.length }); } catch (e) { /* 忽略 */ }
+  try { require('./act_extra').actEvent(conn, 'oathbreak', del.length, null); } catch (e) { /* 忽略 */ }
   log(`[decompose] 誓约破除 ${del.length} 只 → 金币+${silver} 破碎之契+${score} 回响之契+${echo}`
     + `（余 ${L.getScore(SHOP.SCORE_ID)}/${L.getScore(ECHO.SCORE_ID)}）`);
 },

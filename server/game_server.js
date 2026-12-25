@@ -142,16 +142,16 @@ class GameConnection {
         this.pkt('=>', name, cached.length, `cache: ${hex}${tail}`);
         return;
       }
-      let payload = encodeToc(name, obj, this.ctx.protos, this.ctx.alias);
-      let compress = 0;
-      // 设备端 zlib.net 是纯托管实现，ARM 上压缩几 KB 的登录包反而会独占
-      // Jint 工作线程数秒；本地回环链路不需要为 1~15KB 节省几十字节。
-      // 只压缩真正的大型战斗/资源包，避免登录阶段固定掉帧窗口。
-      if (payload.length > 16 * 1024) {
-        payload = zlib.deflateSync(payload);
-        compress = 1;
-      }
-      const buf = frame(payload, compress);
+      const payload = encodeToc(name, obj, this.ctx.protos, this.ctx.alias);
+      // 下行恒不压缩（compress = 0；R60 根治）：
+      // 客户端 MingConnection.DecodeVoData → ByteArray.DeCompressByte → FileUtils.CopyMem 按 4096B
+      // 分片喂给纯托管 zlib.net.dll ZOutputStream.Write。只要压缩帧 >4096B 且任一非末片 4096B 块
+      // 恰解压出 4096×k 字节，avail_in==0 && avail_out==0 会触发 ZOutputStream 空转多调一次
+      // z.inflate(0) → Z_BUF_ERROR(-5) 且 z.msg==null → 抛出「协议解压失败inflating: 」丢弃整包
+      // （实测信仰背包 >16KB 固定排序后 100% 持续复现）。MingConnection 在 compress==0 时直接跳过
+      // 解压走动态扩容 MemoryStream，本地回环无需下行压缩，且同时省去双端 CPU 开销。
+      // ⚠️ 顶部 require('zlib') 与 processFrames 上行 isZlib∈{1,3,5} 解压保留不动（客户端 >512B tos 仍压缩）。
+      const buf = frame(payload, 0);
       if (cacheKey) this._tocCache[cacheKey] = buf;
       this.sock.write(buf);
       this._out++;

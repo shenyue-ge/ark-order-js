@@ -27,7 +27,17 @@ function isObtainableServantType(t) {
 function isEnemyOnlyServantType(t) {
   return UNOBTAINABLE_SERVANT_TYPE_SET.has(Number(t));
 }
+
+// ---- 客户端无 Spine / 图鉴缺失的誓灵（单一真相源，miracle_data 与全仓敌方闸门 ①j 共用）----
+// 1521014(蛟) / 1144022(乌列尔) / 1636003(阿努比斯)：在 CfgServant 中有条目，但客户端缺 Spine 资源，
+// 出现在敌方/演武中会导致模型丢失或加载报错。
+const ARTLESS_SERVANT_TYPES = [1521014, 1144022, 1636003];
+const ARTLESS_SERVANT_TYPE_SET = new Set(ARTLESS_SERVANT_TYPES);
+function isArtlessServantType(t) {
+  return ARTLESS_SERVANT_TYPE_SET.has(Number(t));
+}
 module.exports = {
   VALID_SERVANT_TYPES, VALID_SERVANT_TYPE_LIST, isValidServantType,
-  UNOBTAINABLE_SERVANT_TYPES, isObtainableServantType, isEnemyOnlyServantType,
+  UNOBTAINABLE_SERVANT_TYPES, UNOBTAINABLE_SERVANT_TYPE_SET, isObtainableServantType, isEnemyOnlyServantType,
+  ARTLESS_SERVANT_TYPES, ARTLESS_SERVANT_TYPE_SET, isArtlessServantType,
 };

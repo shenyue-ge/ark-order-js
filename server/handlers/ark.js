@@ -27,6 +27,8 @@ const { S, saveState } = require('../state');
 const L = require('../lib');
 const { log, getScore, addScore, pushScoreChange, grantGoods, pushGoodsUpdate } = L;
 const A = require('../data/ark_data');
+const ST = require('../data/servant_types');
+const ES = require('../data/enemy_skin');
 
 const now = () => Math.floor(Date.now() / 1000);
 const rnd = n => Math.floor(Math.random() * n);
@@ -505,15 +507,46 @@ function mkUnit(side, type, nature, power, x, y, skin) {
   };
   return u;
 }
-function unitWar(u, name) {
+function unitWar(u, warLevel, name) {
   // skin_id：客户端战斗 spine 形态唯一来源（9 位尾数 1-4 = 骨架内星级形态）；见 map_fight fightServantOf 注
-  const skin = u.skin || u.type * 100 + 1;
+  const lv = Number(warLevel) || 1;
+  const skin = u.skin || (u.side === 1 ? ES.enemySkinOf(u.type, lv * 10) : u.type * 100 + 1);
   return {
     id: u.oid, type: u.type, name: name || '', skin_id: skin, nature: u.nature,
     attr: { power: u.power, max_power: Math.floor(u.orig * 1.5), orig_power: u.orig },
     brief_pos: (500 + u.x) * 1000 + 500 + u.y,
     states: [],
   };
+}
+// 存量在途指令战敌方单位自愈（R58）：仅修正 u.side===1 的敌方单位（绝不擅动 u.side===0 我方数据）。
+// 旧存档中可能持久化了非法 type（如 1232001），复用 s.war 下发 m_war_round_info_toc 会导致客户端
+// ArkFightUnitVO.ctor 索引 nil 崩；原地替换为同等级合法池成员并同步 nature/skin。
+function sanitizeWarUnits(war) {
+  if (!war || !Array.isArray(war.units)) return 0;
+  const lv = Number(war.level) || 1;
+  const rawPool = A.ELITE_POOLS[lv] || [];
+  const validPool = rawPool.filter(t => ST.isValidServantType(t) && !ST.isArtlessServantType(t));
+  const fallbackPool = validPool.length ? validPool : A.GRUNT_TYPES;
+  let repaired = 0;
+  for (let i = 0; i < war.units.length; i++) {
+    const u = war.units[i];
+    if (!u) continue;
+    const bad = !ST.isValidServantType(u.type) || ST.isArtlessServantType(u.type);
+    if (!bad) continue;
+    if (u.side !== 1) {
+      log(`[ark] 警告：在途指令战我方单位 oid=${u.oid} 含异常 type=${u.type}（未替换为敌方池）`);
+      continue;
+    }
+    const oldType = u.type;
+    const nextType = fallbackPool[(Math.abs(Number(u.oid) || i)) % fallbackPool.length];
+    const isGrunt = ST.isEnemyOnlyServantType(nextType);
+    u.type = nextType;
+    u.nature = isGrunt ? (1 + ((Number(u.oid) || i) % 6)) : (Math.floor(nextType / 1000) % 10);
+    u.skin = isGrunt ? (nextType * 100 + 1) : ES.enemySkinOf(nextType, lv * 10);
+    repaired++;
+    log(`[ark] 自愈在途指令战非法敌方单位 oid=${u.oid} lv=${lv}：${oldType} → ${nextType} (skin=${u.skin})`);
+  }
+  return repaired;
 }
 function handPayload(war) {
   const s = st();
@@ -563,7 +596,8 @@ function spawnBatch(war, ev) {
     const type = useElite ? elite[rnd(elite.length)] : A.GRUNT_TYPES[rnd(4)];
     const nat = useElite ? (Math.floor(type / 1000) % 10) : (1 + rnd(6)); // 量产型按约定手写属性
     const p = Math.max(10, Math.round(baseP * (0.85 + Math.random() * 0.3)));
-    war.units.push(mkUnit(1, type, nat, p, 1 + Math.floor(i / 6), 1 + (i % 6)));
+    const skin = useElite ? ES.enemySkinOf(type, lv * 10) : (type * 100 + 1);
+    war.units.push(mkUnit(1, type, nat, p, 1 + Math.floor(i / 6), 1 + (i % 6), skin));
   }
   war.hand = [];
 }
@@ -572,10 +606,10 @@ function aliveOf(war, side) { return war.units.filter(u => u.alive && u.side ===
 function pushRoundInfo(conn) {
   const war = st().war;
   if (!war) return;
-  const ev = eventByOid(war.eventOid);
+  if (sanitizeWarUnits(war) > 0) saveState({ defer: true });
   conn.sendToc('m_war_round_info_toc', {
     war_id: war.warId, war_round: war.round,
-    war_servants: war.units.map(u => unitWar(u)),
+    war_servants: war.units.map(u => unitWar(u, war.level)),
     other_buffs: [], copy_id: war.copyId,
     batch: war.batch, batch_num: war.batchNum,
     opp_servant_num: aliveOf(war, 1).length, side: 1,
@@ -961,7 +995,9 @@ const handlers = {
       conn.sendToc('m_common_reply_toc', { proto_id: 0 });
       return;
     }
-    const war = s.war && s.war.copyId === copyIdOf(ev) ? s.war : startWar(conn, ev);
+    const reusing = !!(s.war && s.war.copyId === copyIdOf(ev));
+    const war = reusing ? s.war : startWar(conn, ev);
+    if (reusing && sanitizeWarUnits(war) > 0) saveState();
     conn.sendToc('m_copy_war_toc', { copy_id: war.copyId, war_id: war.warId });
   },
   m_war_enter_war_tos(conn, obj) {
@@ -975,7 +1011,17 @@ const handlers = {
     // 否则重复 enter 会把敌方刷满，战斗永远打不完
     if (s.war.spawnedBatch !== s.war.batch) {
       const ev = eventByOid(s.war.eventOid);
+      if (!ev) {
+        log(`[ark] enter_war 异常：事件 oid=${s.war.eventOid} 已失效，清理在途指令战 war=${s.war.warId}`);
+        s.war = null;
+        saveState();
+        conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+        return;
+      }
       spawnBatch(s.war, ev);
+      saveState();
+    } else if (sanitizeWarUnits(s.war) > 0) {
+      saveState();
     }
     pushRoundInfo(conn);
   },

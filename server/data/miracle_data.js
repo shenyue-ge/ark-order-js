@@ -122,8 +122,8 @@ function prng(seed) {
   };
 }
 
-// ---- 合法可出战誓灵池（排除 ARTLESS 无 Spine 与 6 只敌方伪誓灵）----
-const ARTLESS_SET = new Set([1521014, 1144022, 1636003]); // 蛟 / 乌列尔 / 阿努比斯（缺 Spine 或图鉴）
+// ---- 合法可出战誓灵池（排除 ARTLESS 无 Spine 与 6 只敌方伪誓灵；复用 servant_types 单一真相源）----
+const ARTLESS_SET = ST.ARTLESS_SERVANT_TYPE_SET; // 蛟(1521014) / 乌列尔(1144022) / 阿努比斯(1636003)
 const MAGIC_ARROWS = new Set(Object.values(FC.MAGIC_ARROW || {}));
 
 const PLAYABLE_POOL = ST.VALID_SERVANT_TYPE_LIST.filter(t => {

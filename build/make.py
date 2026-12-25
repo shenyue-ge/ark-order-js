@@ -146,6 +146,10 @@ def main():
         ('①i Tower enemy type gate (must be in device CfgServant)',
          os.path.join(ROOT, 'gates'),
          ['node', 'audit_tower_enemy_types.js', '--fail']),
+        # ①j 闸门：全仓 10 个敌方数据模块 type/皮肤合法性 + handlers 禁止字面量 servant_exp: []。
+        ('①j Global enemy pool & servant_exp gate (all enemy pools + non-empty servant_exp)',
+         os.path.join(ROOT, 'gates'),
+         ['node', 'audit_all_enemy_types.js', '--fail']),
         ('② 编译 PsLocalServer（把 SeedStamp 编进 DLL）',
          os.path.join(HERE, 'pslocal', 'PsLocalServer'),
          ['dotnet', 'build', '-v', 'q', '--nologo']),

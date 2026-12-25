@@ -474,6 +474,15 @@ const handlers = {
     const copyType = Number((obj && obj.copy_type) || 0);
     const copyKey = Number((obj && obj.copy_key) || 0);
     const teamId = Number((obj && obj.team_id) || 1);
+    // 主线存活会话防篡改兜底（R84）：目标队已在 deadTeams 中力尽时拒绝切回，
+    // 回推完整三字段 toc（team_id 为当前存活队），不发明新错误码。
+    if (S.mapState && S.mapState.locked && copyType === 1
+        && Array.isArray(S.mapState.deadTeams) && S.mapState.deadTeams.includes(teamId)) {
+      const aliveId = Number(S.mapState.lastId) || 1;
+      log(`[map] 拒绝切换至已力尽队伍 team=${teamId}，保持存活队 ${aliveId}`);
+      conn.sendToc('m_team_template_select_toc', { copy_type: copyType, copy_key: copyKey, team_id: aliveId });
+      return;
+    }
     if (copyType > 0) setSelectedTeam(copyType, teamId);
     // 主线存活会话的中途换队跟随（二百八十二·续 C）：地图「更换队伍」按钮循环 nowTeamList 发本
     // 协议（AdventureMapPanel.onClickBtnChange），此前只回显——S.mapState.lastId 不更新 ⇒ 后续

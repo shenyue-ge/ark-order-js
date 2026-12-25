@@ -382,10 +382,20 @@ function onLoseWrapper(conn2, f, reason) {
   saveState();
   // 战败也要发 LOSE 结算包（2026-10-01，与 tower_fight.onLose 同款）：
   // 客户端 RESULT_LOSE 无条件开 CopyRewardPanel，缺包 → RoleBuffView resultVO nil 崩
+  const loseExpSeen = new Set();
+  const loseServantExp = [];
+  for (const a of (f.allAllies || f.allies || [])) {
+    const id = Number(a && a.id);
+    if (id > 0 && !loseExpSeen.has(id)) {
+      loseExpSeen.add(id);
+      loseServantExp.push({ id, val: 0, type: 0 });
+    }
+  }
+  if (!loseServantExp.length) loseServantExp.push({ id: 1, val: 0, type: 0 });
   conn2.sendToc('m_fight_result_toc', {
     fight_id: f.fightId, copy_id: f.copyId, result: 0,
     mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
-    servant_reward: [], item_reward: [], servant_exp: [],
+    servant_reward: [], item_reward: [], servant_exp: loseServantExp,
     kill_num: (f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
   });
   conn2.sendToc('m_fight_scene_result_toc', { fight_id: f.fightId, result: 0 });

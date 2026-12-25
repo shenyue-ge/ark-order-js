@@ -224,7 +224,10 @@ function runBattle(opts) {
     resultToc: {
       fight_id: fightId, copy_id: barrierId, result: win ? 1 : 0,
       mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
-      servant_reward: [], item_reward: [], servant_exp: [],
+      servant_reward: [], item_reward: [],
+      servant_exp: servantExp.length
+        ? servantExp.map(x => ({ id: x.id, val: 0, type: 0 }))
+        : [{ id: 1, val: 0, type: 0 }],
       kill_num: kills, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
     },
   } : null;

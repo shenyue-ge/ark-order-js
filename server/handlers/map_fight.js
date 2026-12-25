@@ -1377,31 +1377,64 @@ function relocateIfCleared(cfg) {
   return moved;
 }
 
-// 推送 m_map_enter_toc 进入冒险小地图
-// 目前只实现了主线 1-1（CfgMap_1010100）的地图数据，其他 barrier 复用兜底
-function pushMapEnter(conn, barrierId, lastId, opts = {}) {
-  // 存档编队的 S.servants 可能 attr 缺失（客户端提交的原样），地图血条要 .hp/.max_hp → 统一兜底
+function isMainMapCopy(cfg) {
+  return !!(cfg && Number(cfg.mapId) > 0 && Array.isArray(cfg.monsterChain) && cfg.monsterChain.length > 0);
+}
+
+// 战败/放弃/超回合结算的 servant_exp 构造器（R84）：
+// 客户端 CopyResultVO:checkServantShow(0) 在 servant_exp 为空时返回 true，会把编队空槽 0
+// 放进 CopyRewardPanel 触发 ServantMgr.getServant(0) nil 崩。
+// 下发所有真实参战/在编非零誓灵 { id, val: 0, type: 0 }：Lua 中 servantExps[sid]=0 为真值、
+// servantExps[0]=nil 为假值，精准过滤全部 0 槽；极端全空编队返回单条非零哨兵 id=1，
+// 既过滤 6 个 0 槽又不在 fight_field/fight_bench 内、绝不渲染虚假卡片。
+function buildLoseServantExp(st, fallbackTeamId) {
+  const teamId = (st && st.teamId) || fallbackTeamId || (S.mapState && S.mapState.lastId) || 1;
+  const f = buildFormation(teamId, S.formations[teamId]);
+  const seen = new Set();
+  const out = [];
+  const add = (id) => {
+    const n = Number(id);
+    if (n > 0 && !seen.has(n) && S.servants.some(x => Number(x.id) === n)) {
+      seen.add(n);
+      out.push({ id: n, val: 0, type: 0 });
+    }
+  };
+  (f.fight_field || f.field || []).forEach(add);
+  (f.fight_bench || f.bench || []).forEach(add);
+  ((st && st.allies) || []).forEach(a => a && add(a.id));
+  if (!out.length) out.push({ id: 1, val: 0, type: 0 });
+  return out;
+}
+
+// 单支编队的地图/布阵载荷构造器（pushMapEnter / 战败死队同步 / 残队 prepare 共用）：
+// 统一从规整后的 field/bench 生成带完整 attr 与独立信仰套装的 servants；
+// 当 opts.dead 或该队已记入 S.mapState.deadTeams 时，全员 attr.hp 置 0（驱动客户端 FormationVO:isAllDie）。
+function formationPayloadForMap(tid, fallbackLastId, opts = {}) {
   const fullAttr = Object.assign(defaultFill('p_attr'), {
     hp: 1000, max_hp: 1000,
     phy_atk: 120, mag_atk: 120, phy_def: 60, mag_def: 60,
   });
-  // 单支编队的 map_enter 载荷：统一从规整后的 field/bench 重新生成 servants
-  //（保证 is_field 与槽位一致，且 attr 带血量）；tid = 该编队号，编队誓灵带的是
-  // 这套队伍的信仰配装 faithTeams[tid]——多队下发时必须各队各取，不能都挂 lastId
-  const formationPayload = (tid) => {
-    // 当前队保留旧行为（编队缺失回落队1）；其余出战队缺失一律空编队——回落队1会把队1
-    // 阵容复制进别队的 map_enter 载荷（客户端按 index 渲染 ⇒ 队2 显示队1的誓灵）
-    const tf = S.formations[tid] || (Number(tid) === (Number(lastId) || 1) ? (S.formations[1] || {}) : {});
-    const tField = normSlots(tf.field), tBench = normSlots(tf.bench);
-    let ts = tField.filter(id => id > 0).map(id => teamServantOf(id, 1, tid))
-      .concat(tBench.filter(id => id > 0).map(id => teamServantOf(id, 0, tid)))
-      .filter(Boolean);
-    ts = ts
-      .map(s => (!s.attr || Array.isArray(s.attr) || s.attr.hp == null)
-        ? Object.assign({}, s, { attr: Object.assign({}, fullAttr, !Array.isArray(s.attr) && s.attr || {}) })
-        : s);
-    return Object.assign(buildFormation(tid, tf), { servants: ts });
-  };
+  const tf = S.formations[tid] || (Number(tid) === (Number(fallbackLastId) || 1) ? (S.formations[1] || {}) : {});
+  const tField = normSlots(tf.field), tBench = normSlots(tf.bench);
+  const isDead = !!(opts.dead || (S.mapState && Array.isArray(S.mapState.deadTeams)
+    && S.mapState.deadTeams.includes(Number(tid))));
+  let ts = tField.filter(id => id > 0).map(id => teamServantOf(id, 1, tid))
+    .concat(tBench.filter(id => id > 0).map(id => teamServantOf(id, 0, tid)))
+    .filter(Boolean);
+  ts = ts.map(s => {
+    const baseAttr = (!s.attr || Array.isArray(s.attr) || s.attr.hp == null)
+      ? Object.assign({}, fullAttr, !Array.isArray(s.attr) && s.attr || {})
+      : Object.assign({}, s.attr);
+    if (isDead) baseAttr.hp = 0;
+    return Object.assign({}, s, { attr: baseAttr });
+  });
+  return Object.assign(buildFormation(tid, tf), { servants: ts });
+}
+
+// 推送 m_map_enter_toc 进入冒险小地图
+// 目前只实现了主线 1-1（CfgMap_1010100）的地图数据，其他 barrier 复用兜底
+function pushMapEnter(conn, barrierId, lastId, opts = {}) {
+  const formationPayload = (tid) => formationPayloadForMap(tid, lastId);
   // team 数组下发**全部**出战编队（客户端按数组消费，零改动激活官方多队表现）：
   // - MapVO.copy: teamNum = #team ⇒ 换队按钮按 teamNum>1 显隐（此前恒单队 ⇒ 按钮永不出现）
   // - AdventureModule.m_map_enter_toc 遍历 team 刷各队 VO；select_team 定当前队
@@ -1435,7 +1468,7 @@ function pushMapEnter(conn, barrierId, lastId, opts = {}) {
     })(),
     team: ids.map(formationPayload), // 全部出战编队；index=队伍号，select_team 指当前队
     select_team: lastId,
-    monster_id: 0,
+    monster_id: Number(opts.enterMonsterId) || 0,
   });
   // 2026-10-18 一百九十二：放弃战斗回图**不能**随 map_enter 推 find_monster。
   // 真机（PCJS 模拟器 14_48/15_43 会话）实证：cancel 四连包 cancel→气泡→pause(1)→enter→
@@ -1718,7 +1751,38 @@ m_map_enter_tos(conn, obj) {
     log(`[map] 进图清除跨连接残留的暂停标记（断线重连自愈）`);
   }
   const barrierId = S.mapState.barrierId || (obj && obj.map_id) || 1010100;
-  pushMapEnter(conn, barrierId, S.mapState.lastId || 1);
+  // 若当前选中队已在 deadTeams 中（如双队残队回图），自动切到首个存活队
+  if (Array.isArray(S.mapState.deadTeams) && S.mapState.deadTeams.includes(Number(S.mapState.lastId))) {
+    const alive = (S.mapState.use_team_ids || []).map(Number).find(id => id > 0 && !S.mapState.deadTeams.includes(id));
+    if (alive) S.mapState.lastId = alive;
+  }
+  const activeTeam = Number(S.mapState.lastId) || 1;
+  // 布阵面板点「返回」回小地图（CopyModule.planBackToMap → m_map_enter_tos(barrierId, 1)，R84）：
+  // 1) 清 fighting 并退回 approachFrom，防止站怪格上 AStar 空路径点不动；
+  // 2) 客户端 m_map_enter_tos(id, 1)（slot2=nil）会把 u0_0 置 false 并自发 m_map_pause_tos(0)，
+  //    故此处在 m_map_enter_toc 携带非零 monster_id（prevFighting||1），精准命中 AdventureModule.lua:156
+  //    将 AdventureMgr.isInAutoMove 强制置 false（彻底杜绝 getCopyAutoState 拉回自动寻敌）；
+  // 3) 紧接着推 m_map_fighting_monster_toc{0} 清 mapVO.monster_id 并恢复 myRole 可见；
+  // 4) 再补推当前存活队的 m_role_servant_formation_toc，派发 ON_MAP_TEAM_UPDATE →
+  //    AdventureMapPanel:onMapTeamUpdate() → mapScene:enterFollowRoles()，确保同步/异步加载 MapScene 下
+  //    队内 2/3 号跟随誓灵均正常重现。
+  if (Number(obj && obj.op_type) === 1 && isMainMapCopy(MAP_CONFIGS[barrierId])) {
+    const prevFighting = Number(S.mapState.fighting) || 0;
+    S.mapState.fighting = 0;
+    S.mapState.paused = false;
+    S.mapState.pausedBy = null;
+    if (S.mapState.approachFrom) {
+      S.mapState.pos = S.mapState.approachFrom;
+      S.mapState.approachFrom = 0;
+    }
+    conn.psStalePauseHeal = false;
+    pushMapEnter(conn, barrierId, activeTeam, { enterMonsterId: prevFighting || 1 });
+    conn.sendToc('m_map_fighting_monster_toc', { monster_id: 0 });
+    conn.sendToc('m_role_servant_formation_toc', { detail: formationPayloadForMap(activeTeam, activeTeam) });
+    log(`[map] 布阵返回小地图(op_type=1) barrier=${barrierId} team=${activeTeam} pos=${S.mapState.pos}（已关自动寻敌+清气泡+刷跟随）`);
+    return;
+  }
+  pushMapEnter(conn, barrierId, activeTeam);
   if (conn.psStalePauseHeal) {
     conn.psStalePauseHeal = false;
     conn.sendToc('m_map_pause_toc', { op_type: 0 });
@@ -1910,6 +1974,25 @@ m_copy_fight_prepare_tos(conn, obj) {
     log(`[act] 天外来客布阵 prepare barrier=${base} fight=${reqPrepareId}`);
     return;
   }
+  // 主线/EX 残队续战限域分支（R84）：仅在主线探索图且已有力尽队伍（deadTeams 非空）时启用，
+  // 避免误伤同样回落到此处的曜日副本（daily_copy）与无死队单队路径。
+  const msPrep = S.mapState;
+  if (msPrep && isMainMapCopy(mapCfg()) && Array.isArray(msPrep.deadTeams) && msPrep.deadTeams.length > 0) {
+    const useIds = [...new Set((msPrep.use_team_ids || []).map(Number))].filter(id => id > 0);
+    let activeId = Number(msPrep.lastId) || lastId;
+    if (msPrep.deadTeams.includes(activeId)) {
+      const firstAlive = useIds.find(id => !msPrep.deadTeams.includes(id));
+      if (firstAlive) { activeId = firstAlive; msPrep.lastId = firstAlive; }
+    }
+    const ids = useIds.length ? useIds : [activeId];
+    if (!ids.includes(activeId)) ids.unshift(activeId);
+    conn.sendToc('m_copy_fight_prepare_toc', {
+      copy_id: currentFightPoint(),
+      team: ids.map(tid => formationPayloadForMap(tid, activeId)),
+      last_id: activeId,
+    });
+    return;
+  }
   conn.sendToc('m_copy_fight_prepare_toc', {
     copy_id: currentFightPoint(),
     team: [buildFormation(lastId, S.formations[lastId])],
@@ -2091,12 +2174,13 @@ m_fight_give_up_tos(conn, obj) {
   conn.sendToc('m_fight_give_up_toc', { fight_id: fightId });
   if (!st || Number(st.fightId) !== Number(fightId)) {
     log(`[fight] 放弃战斗 fight_id=${fightId}（无进行中会话，仅回包）current=${st ? st.fightId : 0}`);
-    // 无会话也要补结算包：客户端仍会开结算面板（onShowRewardPanel 无条件执行）
+    // 无会话也要补结算包：客户端仍会开结算面板（onShowRewardPanel 无条件执行）；
+    // servant_exp 绝不可发空数组（R84：否则 0 填充槽入 CopyRewardPanel 崩）
     conn.sendToc('m_fight_result_toc', {
       fight_id: fightId || 1,
       copy_id: (S.mapState && S.mapState.barrierId) || currentFightPoint(),
       result: 0, mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
-      servant_reward: [], item_reward: [], servant_exp: [],
+      servant_reward: [], item_reward: [], servant_exp: buildLoseServantExp(null, S.mapState && S.mapState.lastId),
       kill_num: 0, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
     });
     conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId || 1, result: 0 });
@@ -2110,19 +2194,21 @@ m_fight_give_up_tos(conn, obj) {
     result: 0, // FightConst.RESULT_LOSE
     mvp: 0,
     star: [], gold: 0, silver: 0, role_exp: 0,
-    servant_reward: [], item_reward: [], servant_exp: [],
+    servant_reward: [], item_reward: [], servant_exp: buildLoseServantExp(st),
     kill_num: waveKilledCount(st),
     // 放弃=战败语义：有会话就带统计（打了几回合的输出/承伤可回看）；开战即弃则全 0 行
     mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
   });
   conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId, result: 0 });
-  if (mapCfg().mazeCopy) {
+  const cfgGiveUp = mapCfg();
+  if (cfgGiveUp.mazeCopy) {
     require('./maze').onMazeBattleAbort(st);
     log(`[fight] 放弃迷宫战斗 fight_id=${fightId} copy=${copyId}（LOSE 结算包已发，保留迷宫探索会话）`);
     return;
   }
-  releaseMapSession(conn, `放弃战斗 fight_id=${fightId}`);
-  log(`[fight] 放弃战斗 fight_id=${fightId} copy=${copyId}（LOSE 结算包已发，出战队伍已释放）`);
+  const quitBarrier = (S.mapState && isMainMapCopy(cfgGiveUp)) ? S.mapState.barrierId : 0;
+  releaseMapSession(conn, `放弃战斗 fight_id=${fightId}`, quitBarrier ? { quitToc: quitBarrier } : {});
+  log(`[fight] 放弃战斗 fight_id=${fightId} copy=${copyId}（LOSE 结算包已发，出战队伍已释放${quitBarrier ? ' +m_map_quit_toc' : ''}）`);
 },
 // 战斗开始：side=0 我方在左；多波 BOSS 战 batch_num>1。
 // 每波结束客户端 toNextBatchAnimation（转场镜头右移）→ 重发 m_fight_servant_start_tos，
@@ -2221,18 +2307,9 @@ m_fight_skill_select_tos(conn, obj) {
   const stateCheck = FC.validateBattleState(st, (st.allies || []).concat(st.enemies || []));
   if (!stateCheck.ok) log(`[fight] 回合状态已规整 round=${st.round} repairs=${stateCheck.repairs}`);
   if (st.round > FIGHT_MAX_ROUND) { // 超回合判负，不能清空敌方伪造胜利
-    pushFightRound(conn, fightId, st.round, []);
-    st.over = 1;
-    conn.sendToc('m_fight_result_toc', {
-      fight_id: fightId, copy_id: st.copyId || currentFightPoint(), result: 0,
-      mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
-      servant_reward: [], item_reward: [], servant_exp: [],
-      kill_num: waveKilledCount(st),
-      // 超回合判负也带统计：战败详情页同样亮详情按钮（CopyRewardPanel 败样式已适配）
-      mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
-    });
-    conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId, result: 0 });
-    if (mapCfg().mazeCopy) require('./maze').onMazeBattleAbort(st);
+    settleBattleLose(conn, fightId, st, () => {
+      pushFightRound(conn, fightId, st.round, []);
+    }, `超回合判负 round=${st.round}`);
     return;
   }
   // 手动选择：val>0 = 技能id，type = 目标格 brief_pos（ FightModule.toSelSkill 同源编码）
@@ -2846,33 +2923,9 @@ m_fight_skill_select_tos(conn, obj) {
   // 正常路径（顶替成功）aliveAllies() 已 >0，此判定空转。
   alliesAllDead = aliveAllies().length === 0 && !enemiesAllDead;
   if (alliesAllDead && !enemiesAllDead) {
-    // 战败：先补 m_fight_result_toc(result=LOSE 空奖励) 再 scene_result=LOSE——客户端战败面板
-    //（CopyRewardPanel/RoleBuffView.checkActive）自己读 CopyMgr.getResult(fightId)，没收到结算包
-    // 时 resultVO 为 nil 直接 nil 索引崩（2026-10-01 战败必现 LuaError 实证）。官方语义战败也有
-    // 结算数据（0 经验 0 奖励）；战斗点未击败，玩家可调整后重新开战
-    pushFightRound(conn, fightId, st.round, fightList, st.batch || 1, updates, roundEffects);
-    st.over = 1; // 战败终局：后续 select 一律忽略，等玩家重新开战/撤退
-    conn.sendToc('m_fight_result_toc', {
-      fight_id: fightId,
-      copy_id: st.copyId || currentFightPoint(),
-      result: 0, // FightConst.RESULT_LOSE
-      mvp: 0,
-      star: [], gold: 0, silver: 0, role_exp: 0,
-      servant_reward: [], item_reward: [], servant_exp: [],
-      kill_num: waveKilledCount(st),
-      // 战败详情页同样有数据（CopyRewardPanel 败样式已适配；mvp=0 不亮星标）
-      mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants), score: 0, add_score: 0, replace_list: [],
-    });
-    conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId, result: 0 });
-    // 战败终局也要解除接敌（二百八十六）：fighting 残留会触发 m_move_dst_tos 的 `!S.mapState.fighting`
-    // 闸门与 move_path 的截断分支，玩家重新走近这只怪永远开不了战（"怪看得见但点不进战斗"）。
-    // 与 onBattleWon 的清理同口径；重试链由下一次接敌重新定格 fighting（copy_fight 捕获 monsterPos），不影响地图推进。
-    if (S.mapState && S.mapState.fighting) {
-      S.mapState.fighting = 0;
-      conn.sendToc('m_map_fighting_monster_toc', { monster_id: 0 }); // 解除敌人头顶"战斗中"气泡
-    }
-    if (mapCfg().mazeCopy) require('./maze').onMazeBattleAbort(st);
-    log(`[fight] 波${st.batch || 1} 我方全灭，战败（LOSE 结算包已随发）`);
+    settleBattleLose(conn, fightId, st, () => {
+      pushFightRound(conn, fightId, st.round, fightList, st.batch || 1, updates, roundEffects);
+    }, `波${st.batch || 1} 我方全灭`);
     return;
   }
   if (enemiesAllDead) {
@@ -2917,6 +2970,72 @@ m_fight_skill_select_tos(conn, obj) {
   // 章节解锁判定（二百三十六，冒烟用；生产路径 onBattleWon 登记 / closeClearedMap 消费）
   chapterOfBarrier: chapterOfBarrier, chapterUnlockedTo: chapterUnlockedTo,
 };
+
+// 统一战败收口（R84）：alliesAllDead 与 FIGHT_MAX_ROUND 共用。
+// 严格执行 4 步时序：
+//   1) roundPackFn() 发送最后一回合动作包（pushFightRound）；
+//   2) m_fight_result_toc（含非空 servant_exp）与 m_fight_scene_result_toc(result=0) 背靠背发出（D3）；
+//   3) 按副本类型分流收尾（任何 saveState/会话释放/编队同步均排在 scene_result_toc 之后）：
+//      - 迷宫：onMazeBattleAbort（保留迷宫探索会话与编队锁）；
+//      - 主线/EX 有存活后备队：记录 deadTeams、保留 fighting（防回落 bossPoint）、切 lastId、
+//        推 m_role_servant_formation_toc 将战败队置 hp=0（驱动客户端 FormationVO:isAllDie）；
+//      - 主线/EX 全队力尽：清 fighting 气泡 + releaseMapSession(..., { quitToc: barrierId })
+//        （清空 nowTeamList、恢复满血、m_map_quit_toc 清 nowProgressCopyID，玩家关结算后直退章节页）；
+//      - 无小地图合成关（daily/dare/collab/actCopy/1742/guide）：releaseMapSession（无 quitToc）解锁编队。
+function settleBattleLose(conn, fightId, st, roundPackFn, reason) {
+  if (typeof roundPackFn === 'function') roundPackFn();
+  st.over = 1;
+  conn.sendToc('m_fight_result_toc', {
+    fight_id: fightId,
+    copy_id: st.copyId || currentFightPoint(),
+    result: 0, // FightConst.RESULT_LOSE
+    mvp: 0,
+    star: [], gold: 0, silver: 0, role_exp: 0,
+    servant_reward: [], item_reward: [],
+    servant_exp: buildLoseServantExp(st),
+    kill_num: waveKilledCount(st),
+    mvp_stats: FS.buildRows(st.mvpStats, st.allies, S.servants),
+    score: 0, add_score: 0, replace_list: [],
+  });
+  conn.sendToc('m_fight_scene_result_toc', { fight_id: fightId, result: 0 });
+
+  const cfg = mapCfg();
+  if (cfg && cfg.mazeCopy) {
+    require('./maze').onMazeBattleAbort(st);
+    log(`[fight] 战败（${reason}，迷宫保留探索会话）`);
+    return;
+  }
+  if (S.mapState && isMainMapCopy(cfg)) {
+    const ms = S.mapState;
+    const losingTeamId = Number(st.teamId || ms.lastId || 1);
+    const useIds = [...new Set((ms.use_team_ids || []).map(Number))].filter(id => id > 0);
+    if (!useIds.length) useIds.push(losingTeamId);
+    if (!Array.isArray(ms.deadTeams)) ms.deadTeams = [];
+    if (!ms.deadTeams.includes(losingTeamId)) ms.deadTeams.push(losingTeamId);
+    const aliveTeams = useIds.filter(id => !ms.deadTeams.includes(id));
+    if (aliveTeams.length > 0) {
+      if (st.monsterPos && !ms.fighting) ms.fighting = Number(st.monsterPos);
+      ms.lastId = aliveTeams[0];
+      conn.sendToc('m_role_servant_formation_toc', {
+        detail: formationPayloadForMap(losingTeamId, losingTeamId, { dead: true }),
+      });
+      log(`[fight] 战败（${reason}）：队 ${losingTeamId} 力尽置 hp=0，保留接敌 fighting=${ms.fighting}，切至存活队 ${ms.lastId}（余 [${aliveTeams.join(',')}]）`);
+      return;
+    }
+    const barrierId = ms.barrierId;
+    if (ms.fighting) {
+      ms.fighting = 0;
+      conn.sendToc('m_map_fighting_monster_toc', { monster_id: 0 });
+    }
+    releaseMapSession(conn, `战败全灭(${reason})`, { quitToc: barrierId });
+    log(`[fight] 战败全灭（${reason}）：释放地图会话 barrier=${barrierId} +m_map_quit_toc`);
+    return;
+  }
+  if (S.mapState) {
+    releaseMapSession(conn, `战败(${reason})`);
+  }
+  log(`[fight] 战败（${reason}，LOSE 结算包已随发）`);
+}
 
 // 释放地图会话：推 m_team_template_reset_barrier_toc 释放出战队伍（客户端 FormationModule
 // 会 delNowTeamList 清 CopyMgr.nowTeamList 的"出战中"标记）+ 清地图/战斗状态。

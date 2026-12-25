@@ -823,10 +823,20 @@ function onLose(conn, f, reason, opts) {
   // CopyMgr.getResult(fightId)，缺包 → resultVO nil → 崩溃（其他玩家实测报错）。
   // silent（自动战斗挂机）不推——客户端不在战斗场景，与 onWin 同口径。
   if (!silent) {
+    const loseExpSeen = new Set();
+    const loseServantExp = [];
+    for (const a of (f.allAllies || f.allies || [])) {
+      const id = Number(a && a.id);
+      if (id > 0 && !loseExpSeen.has(id)) {
+        loseExpSeen.add(id);
+        loseServantExp.push({ id, val: 0, type: 0 });
+      }
+    }
+    if (!loseServantExp.length) loseServantExp.push({ id: 1, val: 0, type: 0 });
     conn.sendToc('m_fight_result_toc', {
       fight_id: f.fightId, copy_id: f.copyId, result: 0,
       mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
-      servant_reward: [], item_reward: [], servant_exp: [],
+      servant_reward: [], item_reward: [], servant_exp: loseServantExp,
       kill_num: (f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
     });
     conn.sendToc('m_fight_scene_result_toc', { fight_id: f.fightId, result: 0 });
@@ -881,10 +891,20 @@ function finishRecord(f) {
   const recId = S.nextFightId++;
   // 结算帧（回放的最后一条 msg）：m_fight_result_toc 供奖励面板数据 + scene_result 触发退场
   const mvp = f.allies.filter(a => a.hp > 0).sort((a, b) => b.level - a.level)[0] || {};
+  const recExpSeen = new Set();
+  const recServantExp = [];
+  for (const a of (f.allAllies || f.allies || [])) {
+    const id = Number(a && a.id);
+    if (id > 0 && !recExpSeen.has(id)) {
+      recExpSeen.add(id);
+      recServantExp.push({ id, val: 0, type: 0 });
+    }
+  }
+  if (!recServantExp.length) recServantExp.push({ id: 1, val: 0, type: 0 });
   const resultToc = {
     fight_id: f.fightId, copy_id: f.copyId, result: 1,
     mvp: mvp.id || 0, star: [], gold: 0, silver: 0, role_exp: 0,
-    servant_reward: [], item_reward: [], servant_exp: [],
+    servant_reward: [], item_reward: [], servant_exp: recServantExp,
     kill_num: (f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
   };
   S.towerRecords[recId] = {

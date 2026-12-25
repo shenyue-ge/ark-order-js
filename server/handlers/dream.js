@@ -851,10 +851,20 @@ function onLose(conn, f, reason) {
   // 战败也要发 LOSE 结算包（2026-10-01）：客户端 FightModule 的 RESULT_LOSE 分支对所有
   // 战斗类型无条件 openRewardPanel → CopyRewardPanel(RoleBuffView isShort) 读
   // CopyMgr.getResult(fightId)，缺包 → resultVO nil → 崩溃（其他玩家实测报错）
+  const loseExpSeen = new Set();
+  const loseServantExp = [];
+  for (const a of (f.allAllies || [].concat(f.allies || [], f.allyBench || []))) {
+    const id = Number(a && a.id);
+    if (id > 0 && !loseExpSeen.has(id)) {
+      loseExpSeen.add(id);
+      loseServantExp.push({ id, val: 0, type: 0 });
+    }
+  }
+  if (!loseServantExp.length) loseServantExp.push({ id: 1, val: 0, type: 0 });
   conn.sendToc('m_fight_result_toc', {
     fight_id: f.fightId, copy_id: f.copyId, result: 0,
     mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
-    servant_reward: [], item_reward: [], servant_exp: [],
+    servant_reward: [], item_reward: [], servant_exp: loseServantExp,
     kill_num: (R.barrierCfg(f.barrier) || { monsters: [] }).monsters.length,
     mvp_stats: [], score: 0, add_score: 0, replace_list: [],
   });

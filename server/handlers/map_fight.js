@@ -2402,7 +2402,7 @@ m_fight_skill_select_tos(conn, obj) {
         shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
         element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
       })),
-      result: 0,
+      result: (de && de.skillFailed) ? (de.failResult || 7) : 0,
     });
     actIndex++;
     log(`[element] 10304 延时攻击结算 sid=${u.id} → ${tgt.id} power=${dcfg.power}`);
@@ -2455,7 +2455,7 @@ m_fight_skill_select_tos(conn, obj) {
           shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
           element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
         })),
-        result: 0,
+        result: (qres && qres.skillFailed) ? (qres.failResult || 7) : 0,
       });
       if (qres.wakeEffects && qres.wakeEffects.length) roundEffects.push(...FC.flattenEffects(qres.wakeEffects));
       if (qeff.length) roundEffects.push(...qeff);
@@ -2674,7 +2674,7 @@ m_fight_skill_select_tos(conn, obj) {
             shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
             element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
           })),
-          result: 0,
+          result: (e2 && e2.skillFailed) ? (e2.failResult || 7) : 0,
         });
         actIndex++;
         log(`[element] 10333 未命中追加：sid=${actor.id} → ${t2.id}`);
@@ -2754,7 +2754,7 @@ m_fight_skill_select_tos(conn, obj) {
         final_shield: Number(e.final_shield) || 0,
         element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
       })),
-      result: 0, // SKILL_RESULT_SUC
+      result: (effects && effects.skillFailed) ? (effects.failResult || 7) : 0, // SKILL_RESULT_SUC / 7=FAIL
     });
     actIndex++;
 
@@ -2771,7 +2771,7 @@ m_fight_skill_select_tos(conn, obj) {
             shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
             element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
           })),
-          result: 0,
+          result: (bc.results && bc.results.skillFailed) ? (bc.results.failResult || 7) : 0,
         });
         if (bc.effects.length) roundEffects.push(...bc.effects);
         actIndex++;
@@ -2841,7 +2841,7 @@ m_fight_skill_select_tos(conn, obj) {
               final_shield: Number(e.final_shield) || 0,
               element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
             })),
-            result: 0,
+            result: (rEffects && rEffects.skillFailed) ? (rEffects.failResult || 7) : 0,
           });
           actIndex++;
           log(`[element] 专属连发 sid=${actor.id} 技能${cfg.id} 击杀触发再次释放（本回合封顶，pp 未消耗）`);

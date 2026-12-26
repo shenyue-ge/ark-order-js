@@ -583,7 +583,7 @@ function resolveRound(f, selMap, elementId) {
             shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
             element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
           })),
-          result: 0,
+          result: (e2 && e2.skillFailed) ? (e2.failResult || 7) : 0,
         });
         actIndex++;
       }
@@ -655,7 +655,7 @@ function resolveRound(f, selMap, elementId) {
         shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
         element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
       })),
-      result: 0,
+      result: (effects && effects.skillFailed) ? (effects.failResult || 7) : 0,
     });
     actIndex++;
 
@@ -711,7 +711,7 @@ function resolveRound(f, selMap, elementId) {
               shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
               element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
             })),
-            result: 0,
+            result: (rEffects && rEffects.skillFailed) ? (rEffects.failResult || 7) : 0,
           });
           actIndex++;
         }

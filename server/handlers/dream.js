@@ -720,7 +720,7 @@ function resolveRound(f, selMap) {
         shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
         element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
       })),
-      result: 0,
+      result: (effects && effects.skillFailed) ? (effects.failResult || 7) : 0,
     });
     actIndex++;
     FC.applyLureReorder(actors, ai);

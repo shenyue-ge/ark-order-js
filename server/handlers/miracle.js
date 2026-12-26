@@ -1146,7 +1146,7 @@ const handlers = {
           final_element_shield: 0,
           extra: e.extra,
         })),
-        result: 0,
+        result: (effects && effects.skillFailed) ? (effects.failResult || 7) : 0,
       });
       actIndex++;
       FC.applyLureReorder(actors, ai);

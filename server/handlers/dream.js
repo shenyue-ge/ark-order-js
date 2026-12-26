@@ -692,7 +692,7 @@ function resolveRound(f, selMap) {
     }
 
     // 技能衍生属性等级与 Buff 效果结算
-    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f);
+    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f, effects);
     if (skillEffs.length) roundEffects.push(...skillEffs);
 
     // 被动天赋触发

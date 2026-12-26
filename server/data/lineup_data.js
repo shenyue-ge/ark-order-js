@@ -66,4 +66,74 @@ function normPositions(rawPositions, lineup) {
   return out.slice(0, 3);
 }
 
-module.exports = { LINEUPS, LINEUP_POS, parseEffect, effectOfSlot, normPositions };
+// 合法敌方右半场 6 格（x ∈ {2,3}, y ∈ {-1,0,1}；客户端 PosUtil.IsLeftPos 按 x 正负分边，brief_pos > 500000）
+const RIGHT_TILES = [[2, -1], [2, 0], [2, 1], [3, -1], [3, 0], [3, 1]];
+
+function decodeExplicitEnemyPos(rawPos) {
+  if (Array.isArray(rawPos) && rawPos.length === 2) {
+    const x = Number(rawPos[0]), y = Number(rawPos[1]);
+    if (Number.isInteger(x) && Number.isInteger(y) && (x === 2 || x === 3) && y >= -1 && y <= 1) {
+      return [x, y];
+    }
+    return null;
+  }
+  if (typeof rawPos === 'number' && Number.isInteger(rawPos) && rawPos > 500000) {
+    const x = Math.floor(rawPos / 1000) - 500;
+    const y = (rawPos % 1000) - 500;
+    if ((x === 2 || x === 3) && y >= -1 && y <= 1) return [x, y];
+  }
+  return null;
+}
+
+// R80 敌方随机站位单一来源（map_fight / auto_fight 共用，替代硬编码三角形）：
+//   · 若配置显式 e.pos（[x,y] 数组或 >500000 brief_pos 整数）且合法未冲突 → 保留；非法/重复告警并回退随机
+//   · 1 敌无显式 pos → 固定居中 [2, 0]（保护殿堂/迷宫单大体型 BOSS 不偏边裁切）
+//   · 2~6 敌 → 在剩余右半场 6 格内 Fisher-Yates 无放回抽样（3 敌 20 阵型中 60% 含同路前后排供直线技 1052 串烧）
+function pickEnemyTiles(wave, rng) {
+  const list = Array.isArray(wave) ? wave : [];
+  if (!list.length) return [];
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  const keyOf = p => `${p[0]},${p[1]}`;
+  const out = new Array(list.length).fill(null);
+  const used = new Set();
+
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (!e || e.pos == null) continue;
+    const dec = decodeExplicitEnemyPos(e.pos);
+    if (dec && !used.has(keyOf(dec))) {
+      out[i] = dec;
+      used.add(keyOf(dec));
+    } else {
+      console.warn(`[lineup] pickEnemyTiles 忽略非法或重复显式 pos=${JSON.stringify(e.pos)} (idx=${i})`);
+    }
+  }
+
+  const unassigned = [];
+  for (let i = 0; i < list.length; i++) if (!out[i]) unassigned.push(i);
+  if (!unassigned.length) return out;
+
+  if (list.length === 1 && !used.has('2,0')) {
+    out[unassigned[0]] = [2, 0];
+    return out;
+  }
+
+  const pool = RIGHT_TILES.filter(p => !used.has(keyOf(p))).map(p => p.slice());
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+  }
+
+  for (let k = 0; k < unassigned.length; k++) {
+    const idx = unassigned[k];
+    if (k < pool.length) {
+      out[idx] = pool[k];
+    } else {
+      console.warn(`[lineup] pickEnemyTiles 敌方数量(${list.length})超出右半场 6 格上限，回落模复用`);
+      out[idx] = RIGHT_TILES[k % RIGHT_TILES.length].slice();
+    }
+  }
+  return out;
+}
+
+module.exports = { LINEUPS, LINEUP_POS, RIGHT_TILES, parseEffect, effectOfSlot, normPositions, pickEnemyTiles };

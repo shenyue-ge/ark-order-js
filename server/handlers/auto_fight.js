@@ -19,7 +19,7 @@ const { relicBonusOf } = require('../data/relic_data');
 const FC = require('../data/fight_core');
 const ES = require('../data/enemy_skin');
 const { buildFormation } = require('./servant');
-const { effectOfSlot, LINEUP_POS } = require('../data/lineup_data');
+const { effectOfSlot, LINEUP_POS, pickEnemyTiles } = require('../data/lineup_data');
 const T = require('./tower_fight');   // resolveRound / unitToc
 const MF = require('./map_fight');    // mkAllyUnit / mkEnemyUnit
 
@@ -27,15 +27,6 @@ const FIGHT_MAX_ROUND = 30; // 与主线 map_fight.FIGHT_MAX_ROUND 同口径（�
 
 // 我方站位（与 map_fight.TILE_OF_POS 同源；阵型 positions 1..6）
 const TILE_OF_POS = { 1: [-2, -1], 2: [-2, 0], 3: [-2, 1], 4: [-3, -1], 5: [-3, 0], 6: [-3, 1] };
-// 敌方站位按"这一波几只"取（与 map_fight.pushFightRound 同源，镜像到 x>0）
-const ENEMY_TILES_BY_COUNT = {
-  1: [[2, 0]],
-  2: [[2, -1], [2, 1]],
-  3: [[2, -1], [2, 1], [3, 0]],
-  4: [[2, -1], [2, 1], [3, 0], [3, 1]],
-  5: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 1]],
-  6: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 0], [3, 1]],
-};
 
 // ---- 战斗点选择 ----
 // n = CfgAutoDispatch.EnemiesCount（客户端算体力用的场次）。
@@ -68,8 +59,8 @@ function battlePointsOf(barrierId, n) {
 // ---- 单位构建 ----
 function buildAllies(teamId, alloc) {
   const f = buildFormation(teamId, S.formations[teamId]);
-  const fieldIds = (f.field || []).filter(id => id > 0);
-  const out = [];
+  const fieldIds = (f.field || []).map(Number).filter(id => id > 0);
+  const fieldPairs = [];
   const defPos = LINEUP_POS[f.lineup] || LINEUP_POS[1] || [1, 3, 5];
   fieldIds.forEach((sid, i) => {
     const b = S.servants.find(s => Number(s.id) === Number(sid));
@@ -78,20 +69,32 @@ function buildAllies(teamId, alloc) {
     const posSlot = TILE_OF_POS[rawSlot] ? rawSlot : (defPos[i] || 1);
     const eff = effectOfSlot(f.lineup, posSlot) || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
     const u = MF.mkAllyUnit(b, TILE_OF_POS[posSlot] || TILE_OF_POS[1], eff, teamId);
+    u.fieldPos = posSlot;
+    u.slotEff = eff;
     u.bid = alloc.next(0);
     // 引擎单位不带 skin：tower.unitToc（录像条目）读 u.skin，缺了就发出 skin_id:0 →
     // 客户端 Servant.SetSkin(0) 无立绘。与 map_fight.fightServantOf 同口径（真实皮肤优先）。
     u.skin = Number(b.skin_id) || (Number(b.type) * 100 + 1);
-    out.push({ unit: u, servant: b });
+    fieldPairs.push({ unit: u, servant: b });
   });
-  return out;
+  // R81：同步读取编队替补位 f.bench（teamCostOf 已对主力+替补计体力，离线战斗必须同样支持替补上位）
+  const seen = new Set(fieldIds);
+  const benchIds = [];
+  for (const rawId of (f.bench || [])) {
+    const sid = Number(rawId);
+    if (!(sid > 0) || seen.has(sid)) continue;
+    if (!S.servants.some(s => Number(s.id) === sid)) continue;
+    seen.add(sid);
+    benchIds.push(sid);
+  }
+  return { fieldPairs, benchIds };
 }
 
 function buildEnemies(wave, idxBase, alloc, fieldCap) {
   const cap = fieldCap || 3;
   const full = (wave || []).slice();
   const w = full.slice(0, cap);
-  const tiles = ENEMY_TILES_BY_COUNT[w.length] || ENEMY_TILES_BY_COUNT[3];
+  const tiles = pickEnemyTiles(w);
   return w.map((e, i) => {
     const u = MF.mkEnemyUnit(e, idxBase + i, tiles[i]);
     u.bid = alloc.next(1);
@@ -117,9 +120,10 @@ function runBattle(opts) {
   if (!batches.length) return null;
 
   const alloc = FC.newBidAllocator();
-  const pairs = buildAllies(teamId, alloc);
-  if (!pairs.length) return null;
-  const allies = pairs.map(x => x.unit);
+  const { fieldPairs, benchIds: allyBenchIds } = buildAllies(teamId, alloc);
+  if (!fieldPairs.length) return null;
+  const allies = fieldPairs.map(x => x.unit);
+  const allPairs = fieldPairs.slice(); // 初始主力 ∪ 战斗中替补登场者（供 servantExp / servant_change 聚合）
   const f = {
     allies, enemies: [], allAllies: allies, round: 1, mods: {},
     weather: { start_weather: 0, weather_end_round: 0 },
@@ -127,6 +131,35 @@ function runBattle(opts) {
 
   // 战报用的开打前快照（自律派遣每场都是满血新队 ⇒ hp0 就是 maxHp）
   allies.forEach(a => { a.hp0 = a.hp; a.pp0 = Object.fromEntries(a.skills.map(sk => [sk.id, sk.pp])); });
+
+  const hasAllyAlive = () => allies.some(a => a.hp > 0) || allyBenchIds.length > 0;
+  const subAllies = (enterBuf) => {
+    if (!allyBenchIds.length) return false;
+    let moved = false;
+    for (let i = 0; i < allies.length; i++) {
+      const dead = allies[i];
+      if (!dead || dead.hp > 0) continue;
+      const bi = allyBenchIds.findIndex(id => S.servants.some(s => Number(s.id) === Number(id)));
+      if (bi < 0) break;
+      const sid = allyBenchIds.splice(bi, 1)[0];
+      const b = S.servants.find(s => Number(s.id) === Number(sid));
+      if (!b) continue;
+      const eff = dead.slotEff || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
+      const sub = MF.mkAllyUnit(b, dead.pos, eff, teamId);
+      sub.fieldPos = dead.fieldPos;
+      sub.slotEff = eff;
+      sub.bid = alloc.next(0);
+      sub.skin = Number(b.skin_id) || (Number(b.type) * 100 + 1);
+      sub.hp0 = sub.hp;
+      sub.pp0 = Object.fromEntries(sub.skills.map(sk => [sk.id, sk.pp]));
+      sub.enteringRound = f.round;
+      allies[i] = sub; // 原地替换，保持 f.allies === f.allAllies 引用可见性
+      allPairs.push({ unit: sub, servant: b });
+      if (Array.isArray(enterBuf)) enterBuf.push(T.unitToc(sub));
+      moved = true;
+    }
+    return moved;
+  };
 
   const rounds = [];
   let units0 = allies.map(T.unitToc);
@@ -136,8 +169,13 @@ function runBattle(opts) {
   let maxHit = 0;
   let enemyNature = 6;
   let over = false, win = false;
+  const pendingWaveAllyEnters = [];
 
   for (let w = 0; w < batches.length && !over; w++) {
+    // 转波前若我方有空位（如上一波清波同回合反伤/灼烧致死）先补位，进入下一波首回合 roundEnters（非阻塞备忘 #2）
+    if (w > 0 && allyBenchIds.length && allies.some(a => a.hp <= 0)) {
+      subAllies(pendingWaveAllyEnters);
+    }
     const fullWave = (batches[w] || []).slice();
     const fieldCap = MF.enemyFieldLimit(cfg, fightId, w + 1);
     const enemies = buildEnemies(fullWave, w * 10, alloc, fieldCap);
@@ -162,9 +200,11 @@ function runBattle(opts) {
           if (h > maxHit) maxHit = h;
         }
       }
-      // 本回合阵亡敌方由替补同格顶替（与 map_fight.substituteEnemyBench 同口径），增援随本回合 enter_list 录像
-      const roundEnters = (w > 0 && first) ? enemies.map(T.unitToc) : [];
-      if (enemyBench.length && !allies.every(a => a.hp <= 0)) {
+      // 本回合阵亡的敌我双方均在判负之前由替补同格顶替，增援随本回合 enter_list 录像
+      const roundEnters = (w > 0 && first) ? pendingWaveAllyEnters.splice(0).concat(enemies.map(T.unitToc)) : [];
+      const waveCleared = enemies.every(e => e.hp <= 0) && !enemyBench.length;
+      let anySub = false;
+      if (enemyBench.length && hasAllyAlive()) {
         for (let ei = 0; ei < enemies.length; ei++) {
           if (enemies[ei].hp > 0 || !enemyBench.length) continue;
           const spec = enemyBench.shift();
@@ -174,12 +214,19 @@ function runBattle(opts) {
           enemies[ei] = sub;
           monsters.push({ id: Number(sub.skin) || 0, val: Number(sub.level) || 1, type: Number(sub.talent) || 0 });
           roundEnters.push(T.unitToc(sub));
+          anySub = true;
         }
+      }
+      if (!waveCleared && allyBenchIds.length && allies.some(a => a.hp <= 0)) {
+        if (subAllies(roundEnters)) anySub = true;
+      }
+      if (anySub && !waveCleared && allies.some(a => a.hp > 0)) {
+        FC.settleBattleStartTalents(allies.concat(enemies), f);
       }
       rounds.push({ fight_list: fl, enter_list: roundEnters });
       first = false;
       f.round++;
-      if (enemies.every(e => e.hp <= 0) && !enemyBench.length) {
+      if (waveCleared) {
         kills += fullWave.length;
         for (const spec of fullWave) {
           const nat = Number(spec && spec.nature) || FC.natureOf(spec && spec.type) || enemyNature;
@@ -187,16 +234,16 @@ function runBattle(opts) {
         }
         break;
       }
-      if (allies.every(a => a.hp <= 0)) { over = true; win = false; break; }
+      if (allies.every(a => a.hp <= 0) && !allyBenchIds.length) { over = true; win = false; break; }
     }
     if (!over && w === batches.length - 1) win = true;
   }
-  // 同归于尽按**负**算（与 map_fight.outcomeOf 同口径：我方全灭即 lose，不看对方）
-  if (allies.every(a => a.hp <= 0)) win = false;
+  // 同归于尽按**负**算（与 map_fight.outcomeOf 同口径：我方主力+替补全灭即 lose）
+  if (allies.every(a => a.hp <= 0) && !allyBenchIds.length) win = false;
 
-  // 誓灵经验（与主线同式）：expBase = 30 + 击杀数×20，阵亡减半，圣器 expMul 加成
+  // 誓灵经验（与主线同式）：expBase = 30 + 击杀数×20，阵亡减半，圣器 expMul 加成（含登场替补）
   const expBase = Math.round(30 + kills * 20);
-  const servantExp = pairs.map(({ unit, servant: b }) => {
+  const servantExp = allPairs.map(({ unit, servant: b }) => {
     const dead = unit.hp <= 0;
     let gained = dead ? Math.floor(expBase / 2) : expBase;
     const mul = relicBonusOf(b, S.bagGoods).expMul || 0;
@@ -209,8 +256,8 @@ function runBattle(opts) {
     rounds: rounds.map(r => ({ fight_list: r.fight_list, enter_list: r.enter_list })),
     // 战报"怪物"页签：p_kvt{id=皮肤id, val=等级, type=天赋id}（DormEnemyInfoVO.fillData 口径）
     monster: monsters,
-    // 战报"誓灵"页签：p_copy_auto_servant_change{skin_id, level, hp_change, skill_change}
-    servant_change: allies.map(a => ({
+    // 战报"誓灵"页签：p_copy_auto_servant_change{skin_id, level, hp_change, skill_change}（初始主力 ∪ 登场替补）
+    servant_change: allPairs.map(({ unit: a }) => ({
       skin_id: Number(a.skin) || 0,
       level: Number(a.level) || 1,
       hp_change: { id: Math.max(0, Math.round(a.hp0 || 0)), type: a.maxHp, val: Math.max(0, Math.round(a.hp)) },

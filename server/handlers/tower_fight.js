@@ -82,32 +82,9 @@ function activateElement(f, units, wireId, effects) {
     + `（${u.element.servantType ? `专属 ${u.element.servantType}` : '泛用'}，3 回合）`);
   return u;
 }
-function applyElementSupport(actor, cfg, units, effects) {
-  const el = actor && actor.element;
-  if (!el || !(el.rounds > 0)) return 0;
-  const isSupport = Number(cfg.type) === 3 || FC.isFriendEff(cfg.effType) || Number(cfg.power) === 0;
-  if (!isSupport) return 0;
-  if (Number(cfg.nature) !== Number(actor.nature)) return 0;
-  if (el.servantType && Number(el.servantType) !== Number(actor.type)) return 0;
-  const st = ELD.strengthenOf(el.lv);
-  const healPct = Number(st[2]) / 100;
-  const nextPct = Number(st[3]) / 100;
-  let healed = 0;
-  for (const a of units || []) {
-    if (!a || a.side !== actor.side || a.hp <= 0) continue;
-    const heal = Math.max(1, Math.round(a.maxHp * healPct * FC.healReceivedMul(a)));
-    const after = Math.min(a.maxHp, a.hp + heal);
-    if (after > a.hp) {
-      effects.push({
-        target: a.id, hurt: -(after - a.hp), final_hp: after,
-        shield_hurt: 0, final_shield: Math.max(0, a.shield || 0), extra: 0,
-      });
-      a.hp = after;
-      healed++;
-    }
-    a.elementNextAtkBonus = Math.max(Number(a.elementNextAtkBonus) || 0, nextPct);
-  }
-  return healed;
+// 复用 map_fight.applyElementSupport 单一来源（R76①：走 roundEffects AFTER_SKILL src_type=5，防 D5 漂移）
+function applyElementSupport(actor, cfg, units, roundEffects, actIndex) {
+  return require('./map_fight').applyElementSupport(actor, cfg, units, roundEffects, actIndex);
 }
 
 const MAGIC_ARROWS = new Set(Object.values(FC.MAGIC_ARROW || {}));
@@ -584,7 +561,7 @@ function resolveRound(f, selMap, elementId) {
     }
 
     // 技能衍生属性等级与 Buff 效果结算
-    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f);
+    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f, effects);
     FC.applyExclusiveCastEffects(actor, cfg, targets, effects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (f.weather && f.weather.start_weather) || 0, bst: f });
     // 10333 国土一掷（1344026 伊邪那岐）：未命中 → 对随机一名其余敌方再造成一次伤害
     const msRule = FC.getSkillRule(cfg.id);
@@ -595,7 +572,7 @@ function resolveRound(f, selMap, elementId) {
         const t2 = others[Math.floor(Math.random() * others.length)];
         const e2 = FC.settleSkill(actor, cfg, [t2], units, null, actIndex, f);
         if (e2.wakeEffects && e2.wakeEffects.length) roundEffects.push(...FC.flattenEffects(e2.wakeEffects));
-        const s2 = FC.applySkillEffects(actor, cfg, [t2], units, actIndex, f);
+        const s2 = FC.applySkillEffects(actor, cfg, [t2], units, actIndex, f, e2);
         if (s2.length) roundEffects.push(...s2);
         FC.applyExclusiveCastEffects(actor, cfg, [t2], e2, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (f.weather && f.weather.start_weather) || 0, bst: f });
         const ppNow = ((actor.skills || []).find(s => s.id === cfg.id) || {}).pp || 0;
@@ -619,12 +596,14 @@ function resolveRound(f, selMap, elementId) {
     }
     if (skillEffs.length) roundEffects.push(...skillEffs);
 
-    // 元素唤醒·辅助技（本属性辅助技能 → 全队回血 + 下次攻击加成）
-    applyElementSupport(actor, cfg, units, effects);
-
     // 被动天赋触发
     const talentEffs = FC.checkTalentsAfterSkill(actor, cfg, targets, effects, units, actIndex, f);
     if (talentEffs.length) roundEffects.push(...talentEffs);
+
+    // 元素唤醒·辅助技（R76①：置于 checkTalentsAfterSkill 之后，走 roundEffects AFTER_SKILL src_type=5）
+    if (!(effects && effects.skillFailed)) {
+      applyElementSupport(actor, cfg, units, roundEffects, actIndex);
+    }
 
     // 成就统计（对敌伤害/最大单Hit/击杀属性，含同次技能 200000 追伤补刀）+ 本回合我方输出总额（词条 19 吸血用）
     let dealt = 0;
@@ -701,7 +680,7 @@ function resolveRound(f, selMap, elementId) {
         if (rTargets.length) {
           const rEffects = FC.settleSkill(actor, cfg, rTargets, units, null, actIndex, f);
           if (rEffects.wakeEffects && rEffects.wakeEffects.length) roundEffects.push(...FC.flattenEffects(rEffects.wakeEffects));
-          const rSkillEffs = FC.applySkillEffects(actor, cfg, rTargets, units, actIndex, f);
+          const rSkillEffs = FC.applySkillEffects(actor, cfg, rTargets, units, actIndex, f, rEffects);
           FC.applyExclusiveCastEffects(actor, cfg, rTargets, rEffects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (f.weather && f.weather.start_weather) || 0, bst: f });
           if (rEffects.weatherChange) {
             f.weather = rEffects.weatherChange;

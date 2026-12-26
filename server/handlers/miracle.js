@@ -1053,7 +1053,7 @@ const handlers = {
     // 敌方意图预演（保持 depth0）
     f.selMap = {};
     (f.enemies || []).filter(e => e && e.hp > 0 && !enteringIds.has(e.id)).forEach(e => {
-      const ch = FC.aiChoose(e, units);
+      const ch = FC.aiChoose(e, units, f);
       if (ch && ch.main) f.selMap[e.id] = ch.main.id;
     });
 
@@ -1106,7 +1106,7 @@ const handlers = {
 
       const effects = FC.settleSkill(actor, cfg, targets, units, null, actIndex, f);
       if (effects.wakeEffects && effects.wakeEffects.length) roundEffects.push(...FC.flattenEffects(effects.wakeEffects));
-      const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f);
+      const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, f, effects);
       FC.applyExclusiveCastEffects(actor, cfg, targets, effects, {
         units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4,
         curWeather: (f.weather && f.weather.start_weather) || 0, bst: f,
@@ -1114,13 +1114,16 @@ const handlers = {
       if (effects.weatherChange) f.weather = effects.weatherChange;
       if (skillEffs.length) roundEffects.push(...skillEffs);
 
-      if (actor.side === 0) MF.applyElementSupport(actor, cfg, units, effects);
-
       const talentEffs = FC.checkTalentsAfterSkill(actor, cfg, targets, effects, units, actIndex, f);
       if (talentEffs.length) roundEffects.push(...talentEffs);
 
-      FS.accumulateResults(f.mvpStats, actor, effects, units);
-      mvpRoundLog.push({ actor, results: effects });
+      // R76①：元素唤醒辅助技置于 checkTalentsAfterSkill 之后，走 roundEffects AFTER_SKILL src_type=5，返回明细仅用于 MVP 归因
+      const elHealed = (actor.side === 0 && !(effects && effects.skillFailed))
+        ? MF.applyElementSupport(actor, cfg, units, roundEffects, actIndex)
+        : [];
+      const mvpResults = elHealed.length ? effects.concat(elHealed) : effects;
+      FS.accumulateResults(f.mvpStats, actor, mvpResults, units);
+      mvpRoundLog.push({ actor, results: mvpResults });
 
       const sk = (actor.skills || []).find(s => s.id === choice.skillId);
       if (sk && sk.pp > 0) {

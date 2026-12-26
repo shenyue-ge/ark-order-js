@@ -11,7 +11,7 @@ const CH = require('../data/chaos_data');
 const EV = require('../data/evolution_rules'); // 星级规整（种族值档位按 star 取，见 fightServantOf/mkAllyUnit）
 const ES = require('../data/enemy_skin');      // 敌方按等级进化皮（只改外观，不动敌方属性公式）
 const { pushTeamReset, buildFormation, battleRosterOf, teamServantOf, pushServantsBrief, makeServantBrief, pushLineupIfChanged, usingSkillsOf } = require('./servant');
-const { effectOfSlot, LINEUP_POS } = require('../data/lineup_data');
+const { effectOfSlot, LINEUP_POS, pickEnemyTiles } = require('../data/lineup_data');
 const { advanceMissions, playedTheaters } = require('./activity');
 const { equipBonusOf, relicBonusOf, applyEnchant } = require('../data/relic_data');
 const FD = require('../data/faith_data'); // 信仰加成（面板口径 + 增伤/减伤）
@@ -259,21 +259,25 @@ function applyAssistStart(as, allies, enemies, effects) {
     if (alive.length) {
       const t = alive[Math.floor(Math.random() * alive.length)];
       const loss = Math.max(1, Math.floor(t.maxHp * as.pct));
+      const before = t.hp;
       t.hp = Math.max(1, t.hp - loss);
-      effects.push({
-        trigger_count: 0,
-        atk_servant_id: (allies[0] || t).id, // 客户端按 atk 查桶，不能是 0
-        src_servant_id: t.id,
-        tar_servant_ids: [t.id],
-        src_type: 1,
-        src_id: ASSIST_FEATURE_SILENT,
-        id: ASSIST_FEATURE_SILENT,
-        effect_phase: 1,
-        change_type: 200000, // HP 变化
-        change_value: [-loss],
-        remove_round: 0,
-      });
-      out.push(`爆发 ${t.id} -${loss}HP（${Math.round((t.hp / t.maxHp) * 100)}% 剩余）`);
+      const dealt = before - t.hp;
+      if (dealt > 0) {
+        effects.push({
+          trigger_count: 0,
+          atk_servant_id: (allies[0] || t).id, // 客户端按 atk 查桶，不能是 0
+          src_servant_id: t.id,
+          tar_servant_ids: [t.id],
+          src_type: 1,
+          src_id: ASSIST_FEATURE_SILENT,
+          id: ASSIST_FEATURE_SILENT,
+          effect_phase: 1,
+          change_type: 200000, // HP 变化
+          change_value: [-dealt],
+          remove_round: 0,
+        });
+      }
+      out.push(`爆发 ${t.id} -${dealt}HP（${Math.round((t.hp / t.maxHp) * 100)}% 剩余）`);
     }
   }
   return out;
@@ -636,34 +640,51 @@ function activateElement(st, units, wireId, effects) {
   return u;
 }
 
-// 元素唤醒·辅助技：本属性辅助技能 → 己方全体回复 5%~10% HP + 下次攻击 +7.5%~15%
-// 客户端文案（CfgElement.mergeSkillInfo）就是这么写的，回血直接进本回合 effect_list（负伤害=治疗）
-function applyElementSupport(actor, cfg, units, effects) {
+// 元素唤醒·辅助技（R76①）：本属性辅助技能 → 己方全体回复 5%~10% HP + 下次攻击 +7.5%~15%
+// 回血必须下发到 roundEffects（effect_phase = actIndex*100+4 AFTER_SKILL，src_type=5 FIGHT_EFF_ELEMENT，
+// trigger_count=0，src_id=0 静默不弹横幅，id=20015 绿字回血动画），严格晚于 src_type=3 技能自扣
+//（如 10115 恶魔的契约 -50% HP），杜绝 SKILL 阶段先回血后扣血导致客户端提前阵亡隐身报错 14。
+// 返回治疗归因明细数组 [{ target, hurt: -actual }] 供 MVP 统计归因给施术者，绝不污染 fight_list[].effect_list。
+function applyElementSupport(actor, cfg, units, roundEffects, actIndex) {
   const el = actor && actor.element;
-  if (!el || !(el.rounds > 0)) return 0;
+  if (!el || !(el.rounds > 0)) return [];
   const isSupport = Number(cfg.type) === 3 || FC.isFriendEff(cfg.effType) || Number(cfg.power) === 0;
-  if (!isSupport) return 0;
-  if (Number(cfg.nature) !== Number(actor.nature)) return 0;
-  if (el.servantType && Number(el.servantType) !== Number(actor.type)) return 0;
+  if (!isSupport) return [];
+  if (Number(cfg.nature) !== Number(actor.nature)) return [];
+  if (el.servantType && Number(el.servantType) !== Number(actor.type)) return [];
   const st = ELD.strengthenOf(el.lv);
   const healPct = Number(st[2]) / 100;
   const nextPct = Number(st[3]) / 100;
-  let healed = 0;
+  const phase = ((actIndex || 0) * 100) + 4;
+  const healEntries = [];
   for (const a of units || []) {
     if (!a || a.side !== actor.side || a.hp <= 0) continue;
-    const heal = Math.max(1, Math.round(a.maxHp * healPct * FC.healReceivedMul(a))); // 禁疗（醉人的咖啡）×0.25
+    const hm = FC.healReceivedMul(a, units);
+    const heal = hm > 0 ? Math.max(1, Math.round(a.maxHp * healPct * hm)) : 0; // 禁疗（醉人的咖啡×0.25 / 回复封印×0）
     const after = Math.min(a.maxHp, a.hp + heal);
-    if (after > a.hp) {
-      effects.push({
-        target: a.id, hurt: -(after - a.hp), final_hp: after,
-        shield_hurt: 0, final_shield: Math.max(0, a.shield || 0), extra: 0,
-      });
+    const realHeal = after - a.hp;
+    if (realHeal > 0) {
       a.hp = after;
-      healed++;
+      if (Array.isArray(roundEffects)) {
+        roundEffects.push({
+          trigger_count: 0,
+          atk_servant_id: actor.id,
+          src_servant_id: actor.id,
+          tar_servant_ids: [a.id],
+          src_type: 5, // FIGHT_EFF_ELEMENT（ALL_FIGHT_EFF 排最后，严格晚于 src_type=1/3）
+          src_id: 0,   // GetFeature(0, false) 静默返回 nil 不弹横幅，audit_feature_src_ids 归 SILENT
+          id: 20015,   // FightFeature[20015] 回复生命 act=20015 绿字回血动画
+          effect_phase: phase,
+          change_type: 200000,
+          change_value: [realHeal],
+          remove_round: 0,
+        });
+      }
+      healEntries.push({ target: a.id, hurt: -realHeal, final_hp: after });
     }
     a.elementNextAtkBonus = Math.max(Number(a.elementNextAtkBonus) || 0, nextPct);
   }
-  return healed;
+  return healEntries;
 }
 
 // 敌方 wire-id 分配：mkEnemyUnit 本身不知道战斗会话（复用方各有各的状态容器），由
@@ -796,7 +817,7 @@ function enemyFieldLimit(cfg, copyId, batch) {
 // 敌方替补上位：本回合阵亡的敌方空位由 enemyBench 依次同格顶替，enter 载荷随本回合包下发
 //（客户端 FightLoop.afterRound → CheckNew → onBorn 在死亡移除后、checkTwoSideServant 判空前
 // 生成新单位，既防「场上敌全灭但替补尚存」触发网络未收到误报，又避免当回合 fight_list 指向未建单位）。
-function substituteEnemyBench(st, roundEffects) {
+function substituteEnemyBench(st, roundEffects, opts) {
   if (!st || !Array.isArray(st.enemyBench) || !st.enemyBench.length) return false;
   st.pendingEnters = st.pendingEnters || [];
   st.wireUnits = st.wireUnits || [];
@@ -826,8 +847,10 @@ function substituteEnemyBench(st, roundEffects) {
   if (!entered.length) return false;
   const as = activeAssist(st.copyId);
   if (as && as.kind === 'vuln') applyAssistVuln(as, entered);
-  const bornFx = FC.settleBattleStartTalents((st.allies || []).concat(st.enemies || []), st);
-  if (bornFx.length && Array.isArray(roundEffects)) roundEffects.push(...bornFx);
+  if (!(opts && opts.skipStartTalents)) {
+    const bornFx = FC.settleBattleStartTalents((st.allies || []).concat(st.enemies || []), st);
+    if (bornFx.length && Array.isArray(roundEffects)) roundEffects.push(...bornFx);
+  }
   return true;
 }
 
@@ -930,15 +953,7 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
     const fieldCap = enemyFieldLimit(mapCfg(), copyId, batch);
     const wave = fullWave.slice(0, fieldCap);
     const enemyBenchSpecs = fullWave.slice(fieldCap);
-    const TILES_BY_COUNT = {
-      1: [[2, 0]],
-      2: [[2, -1], [2, 1]],
-      3: [[2, -1], [2, 1], [3, 0]],
-      4: [[2, -1], [2, 1], [3, 0], [3, 1]],
-      5: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 1]],
-      6: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 0], [3, 1]],
-    };
-    const tiles = TILES_BY_COUNT[wave.length] || TILES_BY_COUNT[3];
+    const tiles = pickEnemyTiles(wave);
     const enemies = [];
     wave.forEach((e, i) => {
       const unit = assignEnemyBid(mkEnemyUnit(e, i, tiles[i]), S.fightState);
@@ -2303,7 +2318,8 @@ m_fight_skill_select_tos(conn, obj) {
     return;
   }
   st.round++;
-  substituteBench(st); // 替补上位：上一回合阵亡的主力由备战位顶替（enter 随本回合包下发；当回合不行动不被指向，2026-11-01 工单，二百八十二·续 G 修正）
+  // R81：替补上位已统一迁至上一回合末全量补齐（与敌方 substituteEnemyBench / miracle 同口径），
+  // 此处不再延迟补位（原延迟补位导致新人标 enteringRound 整回合隐身却被 aliveAllies 计活，阻断二次阵亡替补）。
   const stateCheck = FC.validateBattleState(st, (st.allies || []).concat(st.enemies || []));
   if (!stateCheck.ok) log(`[fight] 回合状态已规整 round=${st.round} repairs=${stateCheck.repairs}`);
   if (st.round > FIGHT_MAX_ROUND) { // 超回合判负，不能清空敌方伪造胜利
@@ -2335,7 +2351,7 @@ m_fight_skill_select_tos(conn, obj) {
   // aiChoose 无随机 ⇒ 同一状态必同结果；必须先于 sortActors 构建（超常感知的优先度+1 在排序里读 st.selMap）。
   st.selMap = {};
   (st.enemies || []).filter(e => e && e.hp > 0).forEach(e => {
-    const ch = FC.aiChoose(e, units);
+    const ch = FC.aiChoose(e, units, st);
     if (ch && ch.main) st.selMap[e.id] = ch.main.id;
   });
   units.forEach(u => { if (u && u.eternalReleaseAtRound && Number(st.round) >= Number(u.eternalReleaseAtRound)) u.eternalReleased = true; });
@@ -2356,7 +2372,7 @@ m_fight_skill_select_tos(conn, obj) {
       if (!nx || nx.side === 0) continue;
       if (lockActor && nx === lockActor) { if (lockAim != null) st.selMap[nx.id] = lockAim; continue; }
       if (nx.hp <= 0) { delete st.selMap[nx.id]; continue; }
-      const ch = FC.aiChoose(nx, units);
+      const ch = FC.aiChoose(nx, units, st);
       if (ch && ch.main) st.selMap[nx.id] = ch.main.id; else delete st.selMap[nx.id];
     }
   };
@@ -2376,7 +2392,7 @@ m_fight_skill_select_tos(conn, obj) {
     const dcfg = Object.assign({}, base, { power: (Number(base.power) || 0) * (ds.power || 1) });
     const de = FC.settleSkill(u, dcfg, [tgt], units, null, actIndex, st);
     if (de.wakeEffects && de.wakeEffects.length) roundEffects.push(...FC.flattenEffects(de.wakeEffects)); // 三百·续：旁路出口须过 flatten
-    const dse = FC.applySkillEffects(u, dcfg, [tgt], units, actIndex, st);
+    const dse = FC.applySkillEffects(u, dcfg, [tgt], units, actIndex, st, de);
     if (dse.length) roundEffects.push(...dse);
     fightList.push({
       atk_id: bidOfUnit(u), skill_id: dcfg.id, index: actIndex, power_point: 0,
@@ -2428,7 +2444,7 @@ m_fight_skill_select_tos(conn, obj) {
       let qTargets = FC.targetsOfEff(qcfg.effType, u.side, units, main, u, qcfg.id);
       if (!qTargets.length) qTargets = friend ? [u] : [main];
       const qres = FC.settleSkill(u, qcfg, qTargets, units, null, actIndex, st) || [];
-      const qeff = FC.applySkillEffects(u, qcfg, qTargets, units, actIndex, st) || [];
+      const qeff = FC.applySkillEffects(u, qcfg, qTargets, units, actIndex, st, qres) || [];
       const qtal = FC.checkTalentsAfterSkill(u, qcfg, qTargets, qres, units, actIndex, st) || [];
       fightList.push({
         atk_id: bidOfUnit(u), skill_id: qcfg.id, index: actIndex,
@@ -2635,7 +2651,7 @@ m_fight_skill_select_tos(conn, obj) {
     }
 
     // 技能衍生属性等级变化与 Buff 应用
-    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, st);
+    const skillEffs = FC.applySkillEffects(actor, cfg, targets, units, actIndex, st, effects);
     FC.applyExclusiveCastEffects(actor, cfg, targets, effects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (st.weather && st.weather.start_weather) || 0, bst: st }); // P3-A/B 施放侧改写（二百二十六/二十七）
     // 10333 国土一掷（1344026 伊邪那岐）：未命中 → 对随机一名其余敌方再造成一次伤害
     const msRule = FC.getSkillRule(cfg.id);
@@ -2646,7 +2662,7 @@ m_fight_skill_select_tos(conn, obj) {
         const t2 = others[Math.floor(Math.random() * others.length)];
         const e2 = FC.settleSkill(actor, cfg, [t2], units, null, actIndex, st);
         if (e2.wakeEffects && e2.wakeEffects.length) roundEffects.push(...FC.flattenEffects(e2.wakeEffects));
-        const s2 = FC.applySkillEffects(actor, cfg, [t2], units, actIndex, st);
+        const s2 = FC.applySkillEffects(actor, cfg, [t2], units, actIndex, st, e2);
         if (s2.length) roundEffects.push(...s2);
         FC.applyExclusiveCastEffects(actor, cfg, [t2], e2, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (st.weather && st.weather.start_weather) || 0, bst: st });
         const ppNow = ((actor.skills || []).find(s => s.id === cfg.id) || {}).pp || 0;
@@ -2672,13 +2688,14 @@ m_fight_skill_select_tos(conn, obj) {
     }
     if (skillEffs.length) roundEffects.push(...skillEffs);
 
-    // 元素唤醒·辅助技（本属性辅助技能 → 全队回血 + 下次攻击加成），直接并入本回合 effect_list
-    const elHealed = applyElementSupport(actor, cfg, units, effects);
-    if (elHealed) log(`[element] 唤醒辅助技 ${cfg.id}：回复 ${elHealed} 名誓灵，下次攻击 +${ELD.strengthenOf(actor.element.lv)[3]}%`);
-
     // 被动天赋触发（如月读「月之蚀」、天照「日之耀」、洛基「邪神业火」等）
     const talentEffs = FC.checkTalentsAfterSkill(actor, cfg, targets, effects, units, actIndex, st);
     if (talentEffs.length) roundEffects.push(...talentEffs);
+
+    // 元素唤醒·辅助技（R76①：本属性辅助技能 → 全队回血 + 下次攻击加成，置于 checkTalentsAfterSkill 之后，
+    // 走 roundEffects AFTER_SKILL src_type=5，与客户端 ALL_FIGHT_EFF 排最后严格对齐；返回明细仅用于 MVP 归因）
+    const elHealed = (effects && effects.skillFailed) ? [] : applyElementSupport(actor, cfg, units, roundEffects, actIndex);
+    if (elHealed.length) log(`[element] 唤醒辅助技 ${cfg.id}：回复 ${elHealed.length} 名誓灵，下次攻击 +${ELD.strengthenOf(actor.element.lv)[3]}%`);
 
     // 成就/唤灵殿堂统计：对敌伤害累计、最大单 Hit、击杀属性归因（覆盖主伤 results 与同次技能 200000 追伤补刀）
     const killedInAction = new Set();
@@ -2715,10 +2732,11 @@ m_fight_skill_select_tos(conn, obj) {
         }
       }
     }
-    // MVP 统计：按人归因（伤害/承伤/治疗；effects 此时已含 applyElementSupport 追加的治疗条目）
+    // MVP 统计：按人归因（伤害/承伤/治疗；合并 elHealed 保真唤醒治疗归因给施术者，不污染 effects 协议数组）
     // + 留档供回合收口差分（调研-结算详情页.md §4）
-    FS.accumulateResults(st.mvpStats, actor, effects, units);
-    mvpRoundLog.push({ actor, results: effects });
+    const mvpResults = elHealed.length ? effects.concat(elHealed) : effects;
+    FS.accumulateResults(st.mvpStats, actor, mvpResults, units);
+    mvpRoundLog.push({ actor, results: mvpResults });
     // 扣技能次数（魔法箭保底次数耗尽仍可放，不再扣减）
     const sk = (actor.skills || []).find(s => s.id === choice.skillId);
     if (sk && sk.pp > 0) {
@@ -2789,7 +2807,7 @@ m_fight_skill_select_tos(conn, obj) {
         if (rTargets.length) {
           const rEffects = FC.settleSkill(actor, cfg, rTargets, units, null, actIndex, st);
           if (rEffects.wakeEffects && rEffects.wakeEffects.length) roundEffects.push(...FC.flattenEffects(rEffects.wakeEffects));
-          const rSkillEffs = FC.applySkillEffects(actor, cfg, rTargets, units, actIndex, st);
+          const rSkillEffs = FC.applySkillEffects(actor, cfg, rTargets, units, actIndex, st, rEffects);
           FC.applyExclusiveCastEffects(actor, cfg, rTargets, rEffects, { units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4, curWeather: (st.weather && st.weather.start_weather) || 0, bst: st }); // 连发同样吃施放侧改写
           if (rEffects.weatherChange) {
             st.weather = rEffects.weatherChange;
@@ -2899,23 +2917,23 @@ m_fight_skill_select_tos(conn, obj) {
   const hasAliveBench = Array.isArray(st.benchIds) && st.benchIds.some(id => S.servants.some(x => x.id === Number(id)));
   let alliesAllDead = aliveAllies().length === 0 && !hasAliveBench;
   log(`[fight] 波${st.batch || 1} 回合${st.round} 动作 ${fightList.length} 条；敌方余血 [${st.enemies.map(e => e.hp).join(',')}]${hasEnemyBench ? `(+${st.enemyBench.length}替补)` : ''} 我方余血 [${st.allies.map(a => a.hp).join(',')}]`);
-  // 敌方替补上位：本回合有敌方阵亡且 enemyBench 非空 → 在本包内顶替进场（客户端 onBorn 播完死亡后同格生成，
-  // 既对齐原版"最多 3 敌 + 阵亡即补"，也杜绝场上 3 敌全灭但替补尚存时 checkTwoSideServant 判空误报）。
+  // 敌我双侧替补上位（R81 统一回合末即时全量补齐，与 miracle / substituteEnemyBench 同口径）：
+  // 只要任意槽位阵亡且己方/敌方仍有替补、且未判胜负，即刻在本包内补齐全部空位（sub.enteringRound 保持 st.round，
+  // 本包内随 enter_list 下发，客户端 onBorn 播完死亡后同格生成；下回合 select_tos round++ 后全部替补立即参战），
+  // 双方均补完后再统一调用一次 settleBattleStartTalents（伊邪那美 20110 满足 enteringRound===st.round 拿 3 项加成）。
+  let anySubEntered = false;
   if (!alliesAllDead && !enemiesAllDead && hasEnemyBench && st.enemies.some(e => e && e.hp <= 0)) {
-    substituteEnemyBench(st, roundEffects);
+    if (substituteEnemyBench(st, roundEffects, { skipStartTalents: true })) anySubEntered = true;
   }
-  // 替补上位必须**在本回合发包前**完成（三百零八，2026-11-05 玩家反馈「单主力被打死时报网络问题」）：
-  // 客户端 onFightLoopEnd2 的判据 `(checkResult()==RESULT_NONE or slot0==nil) and checkTwoSideServant()`
-  // 里 slot0 恒 nil（该函数无形参）⇒ 是否结束这一批 100% 由 gridDic（场景里还有没有我方单位）决定，
-  // 与结果包到没到无关。而死亡单位在 AfterSkill→dieRemoveTrue 里就被 ReplaceUnit 摘出 gridDic。
-  // 旧实现只在**下一次 select 顶部**顶替 ⇒ 客户端回放完本包时场上我方已空 → 判空 → onFightBatchEnd(nil)
-  // → 报「战斗结果还没收到」并**不再发 select** ⇒ 服务端永远等不到那次触发，替补上不来、会话悬挂。
-  // 现在把顶替提前到本包内：客户端 onBorn（checkEliminate→CheckNew，在 endFun 之前）会把替补
-  // replaceUnit 进空格，checkTwoSideServant() 仍为真 → 正常进入下一轮。
-  if (!alliesAllDead && !enemiesAllDead && aliveAllies().length === 0) {
+  if (!alliesAllDead && !enemiesAllDead && hasAliveBench && st.allies.some(a => a && a.hp <= 0)) {
     const moved = substituteBench(st);
-    log(`[fight] 波${st.batch || 1} 回合${st.round} 场上全灭、备战位有存活 → 本包内替补上位${moved ? '' : '（未能顶上）'}`
+    if (moved) anySubEntered = true;
+    log(`[fight] 波${st.batch || 1} 回合${st.round} 我方阵亡补位 → 本包内替补上位${moved ? '' : '（未能顶上）'}`
       + `；上场后余血 [${st.allies.map(a => a.hp).join(',')}] 余备战 [${(st.benchIds || []).join(',')}]`);
+  }
+  if (anySubEntered) {
+    const bornFx = FC.settleBattleStartTalents((st.allies || []).concat(st.enemies || []), st);
+    if (bornFx.length) roundEffects.push(...bornFx);
   }
   // 兜底重算：替补池耗尽/悬空 id 导致顶不上时，不能推一个「我方全空」的动作包（客户端必判空报错），
   // 按真·战败处理。substituteBench 已把可用的 benchIds 全部 splice 消耗，故此处只需看场上：

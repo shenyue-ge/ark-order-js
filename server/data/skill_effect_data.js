@@ -821,6 +821,7 @@ const SKILL_EFFECT_RULES = {
         "target": "self",
         "prop": 101,
         "delta": 6,
+        "setMax": true,
         "chance": 100
       }
     ]
@@ -2063,9 +2064,10 @@ const SKILL_EFFECT_RULES = {
   "10271": { "id": 10271, "name": "根源恐惧", "effType": 1007, "type": 2,
     // 对非混沌阵营誓灵造成伤害时，其魔防下降 1 级
     "statChanges": [ { "target": "target", "prop": 104, "delta": -1, "chance": 100, "notCamp": 26 } ] },
-  "10294": { "id": 10294, "name": "载世宝船", "effType": 2001, "type": 3,
-    // 提升目标较高攻击 1 级及随机 1 项除攻击外能力 1 级（随机项近似）
-    "randomStat": { "target": "target", "count": 1, "delta": 1 } },
+  "10294": { "id": 10294, "name": "载世宝船", "effType": 2011, "type": 3,
+    // 提升目标较高攻击 1 级及随机 1 项除攻击外的能力等级 1 级（pool 对齐 STANDARD_STAT_PROPS 排除 101/102，零 111 白块）
+    "statChanges": [ { "target": "target", "prop": "higherAtk", "delta": 1, "chance": 100 } ],
+    "randomStat": { "target": "target", "count": 1, "delta": 1, "pool": [103, 104, 105, 113, 115] } },
   "10369": { "id": 10369, "name": "可爱、打钱", "effType": 1007, "type": 2,
     // 每名敌方角色随机 2 项能力 -1
     "randomStat": { "target": "target", "count": 2, "delta": -1 } },
@@ -2518,6 +2520,9 @@ const SKILL_EFFECT_RULES = {
   "10263": { "id": 10263, "name": "血坏", "effType": 2001, "type": 3,
     // 「物攻提升至最大；血坏状态回合末损失最大HP×回合数×10%（最大30%，至少1HP）」
     "bloodRuin": { "rounds": 3, "perTurnPct": 10, "maxPct": 30 } },
+  "10265": { "id": 10265, "name": "无意识受虐", "effType": 2001, "type": 3,
+    // 「使用后，回复15%HP并获得仇恨吸引效果」（healPct=15 在 skill_data 结算，此处补齐本回合嘲讽）
+    "selfTaunt": { "rounds": 1 } },
   "10270": { "id": 10270, "name": "虚伪创生", "effType": 2001, "type": 3,
     "statChanges": [
       { "target": "self", "prop": 102, "delta": 1 },

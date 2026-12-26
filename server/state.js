@@ -1316,6 +1316,33 @@ function loadState() {
     }
     S.migrations.bossPointOfficial = true;
   }
+  // R92 一次性迁移：已解锁暗噬狂化天赋(2003)/种族值(2001)的存量誓灵自动补开 status2(bit0/bit1)；
+  // 带 migrations 门确保玩家后续通过 m_chaos_select_talent_tos 主动切回普通天赋后重登不会被覆盖。
+  if (!S.migrations.chaosAutoEnableStatus2 && S.servants && S.servants.length) {
+    let migrated = 0;
+    try {
+      const CH = require('./data/chaos_data');
+      for (const b of S.servants) {
+        if (!b || !CH.berserkOf(b)) continue;
+        const lv = CH.levelsOf(b);
+        const before = Number(b.status2) || 0;
+        let next = before;
+        if ((Number(lv[2003]) || 0) >= 1) next |= 1;
+        if ((Number(lv[2001]) || 0) >= 1) next |= 2;
+        if (next !== before) {
+          b.status2 = next;
+          migrated++;
+        }
+      }
+    } catch (e) {
+      log('[state] chaosAutoEnableStatus2 迁移跳过:', e.message);
+    }
+    if (migrated > 0) {
+      dirtySave = true;
+      log(`[state] 迁移 chaosAutoEnableStatus2：已为 ${migrated} 只暗噬狂化誓灵自动启用狂化天赋/种族值位`);
+    }
+    S.migrations.chaosAutoEnableStatus2 = true;
+  }
   // 敌方伪誓灵自愈（按类型、幂等、**每次 load 都跑**——不设 migrations 门，防未来任何路径漏网后再污染；
   // 见 调研-GM一键获取誓灵带出敌方伪誓灵.md）：这 6 只官方仅敌人（尤格/莎布/奈亚/克苏/辛西娅/杂鱼光）
   // 客户端无 starItems/图鉴/凭证配置，持有即坏誓灵小屋红点链（canEvolution → pairs(nil)）。

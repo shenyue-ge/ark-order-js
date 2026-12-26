@@ -341,6 +341,8 @@ module.exports = {
           if (berserk) {
             berserkN++;
             if (!firstBerserkSid) firstBerserkSid = b.id;
+            // R92：GM 一键满配暗噬自动开启狂化天赋(bit0)与狂化种族值(bit1)
+            b.status2 = (Number(b.status2) || 0) | 3;
             // 2004/2005 节点奖励=狂化皮肤（升级协议 chaos.js 同款收口），GM 直发登记所有权并补推同步包
             const skin = berserk.skin;
             if (skin) {

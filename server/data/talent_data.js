@@ -2035,11 +2035,11 @@ const TALENT_INFO = {
 //   aura: 在场常驻光环（如普罗米修斯火伤+10%、八岐大蛇水伤+10%、女娲全队五维+15%）
 //   be_hit: 受到伤害时响应
 const TALENT_RULES = {
-  // 暗噬狂化：同侧属性伤害光环，自身受到技能伤害 +15%。
-  97000: { id: 97000, triggerType: 'aura', natureBonus: { 1: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
-  97010: { id: 97010, triggerType: 'aura', natureBonus: { 2: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
-  97020: { id: 97020, triggerType: 'aura', natureBonus: { 4: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
-  97030: { id: 97030, triggerType: 'aura', natureBonus: { 3: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
+  // 暗噬狂化：同侧**誓灵属性**伤害光环（R92：按 actor.nature 判，非技能属性），自身受到技能伤害 +15%。
+  97000: { id: 97000, triggerType: 'aura', servantNatureBonus: { 1: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
+  97010: { id: 97010, triggerType: 'aura', servantNatureBonus: { 2: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
+  97020: { id: 97020, triggerType: 'aura', servantNatureBonus: { 4: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
+  97030: { id: 97030, triggerType: 'aura', servantNatureBonus: { 3: 0.20 }, takenBonus: 0.15, dreamRageBonus: 0.25 },
   // =========================================================================
   // SR 阶段六（Phase 6）：后断代高阶专属机制、神话主神羁绊与终局收官战（22 只）
   // =========================================================================

@@ -90,6 +90,10 @@ module.exports = { spendPlan, handlers: {
       const levels = CH.levelsOf(b); levels[id] = result.next;
       b.chaos = Object.entries(levels).map(([id, val]) => ({ id: Number(id), val }));
       b.dream_lv = CH.fantasyGrowthOf(b);
+      // R92：首次解锁暗噬天赋(2003)/种族值(2001)节点时自动置位 status2(bit0/bit1)，
+      // 下方 pushDetail 同步推 key:13(CHANGE_ID_SECOND_STATUS) 立即刷新属性页为狂化天赋
+      if (id === 2003) b.status2 = (Number(b.status2) || 0) | 1;
+      if (id === 2001) b.status2 = (Number(b.status2) || 0) | 2;
       const berserk = CH.berserkOf(b);
       if (id === 2004 || id === 2005) {
         if (!S.skinState) S.skinState = { owned: [], l2dOwned: [] };

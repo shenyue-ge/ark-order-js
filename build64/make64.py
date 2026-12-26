@@ -4,7 +4,7 @@ r"""
 make64.py -- Single build entrypoint for the pure 64-bit (arm64-v8a) standalone APK (Omega).
 
 Usage:
-  python build64/make64.py                # Hot track (~2-3 min): pure-Node tree + 9 gates + package + sign
+  python build64/make64.py                # Hot track (~2-3 min): pure-Node tree + 10 gates + package + sign
   python build64/make64.py --rebuild-base # Cold + hot: rebuild Unity IL2CPP arm64 base APK first
   python build64/make64.py --dry-run      # Preflight checks and planned commands only
   python build64/make64.py --no-package   # Prepare 64-bit asset tree and run static gates only
@@ -117,6 +117,9 @@ def main():
         ('1j Global enemy pool & servant_exp gate',
          GATES,
          ['node', 'audit_all_enemy_types.js', '--fail'], None),
+        ('1k HP-clamp broadcast gate',
+         GATES,
+         ['node', 'audit_hp_clamp_broadcast.js', '--fail'], None),
     ])
 
     if not no_pkg:

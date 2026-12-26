@@ -150,6 +150,10 @@ def main():
         ('①j Global enemy pool & servant_exp gate (all enemy pools + non-empty servant_exp)',
          os.path.join(ROOT, 'gates'),
          ['node', 'audit_all_enemy_types.js', '--fail']),
+        # ①k 闸门：保底 1 HP 扣血必伴截断 200000 广播（防客户端误判死亡脱钩/静默扣血）。
+        ('①k HP-clamp broadcast gate (Math.max(1, hp - loss) must emit clamped 200000 delta)',
+         os.path.join(ROOT, 'gates'),
+         ['node', 'audit_hp_clamp_broadcast.js', '--fail']),
         ('② 编译 PsLocalServer（把 SeedStamp 编进 DLL）',
          os.path.join(HERE, 'pslocal', 'PsLocalServer'),
          ['dotnet', 'build', '-v', 'q', '--nologo']),

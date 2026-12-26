@@ -225,6 +225,7 @@ function checkOnSendProto()
 	psInstallSkinLive2dSetPatch()
 	psInstallElementCrystalBoxPatch()
 	psInstallReconnectShowMainPatch()
+	psInstallElementAutoMaskPatch()
 
 	if curStatus ~= STATE_CONNECTED and canReconnect and alwaysTrue then
 		reconnState = reconnStateManual
@@ -2138,5 +2139,95 @@ function psInstallReconnectShowMainPatch()
 	if psShowMainWrapped and psEnterMainWrapped and psDelayBgmWrapped then
 		psReconnectShowMainInstalled = true
 		print("PS-RECONNECT-SHOWMAIN-INSTALLED")
+	end
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- PS-ELEMENT-AUTO-MASK（R75，2026-12-26）：元素唤醒后改点「自动」收起低亮度遮罩
+--
+-- 根因（bc64 实证）：
+--   FightNavView.onElementClick 设 elementServantId/elementRound=0 并调 SceneModule.showMask()；
+--   玩家紧接着不选技直接点「自动」时，FightNavView.OnAuto 发 ON_FIGHT_AUTO(true) →
+--   FightModule.autoSelSkill() 正常携带 element_id 发动唤醒并提交选技，但 FightMask.initUI
+--   仅监听 4 个手动事件（STAR_SEL_TAR/SEL_TAR_SURE/SEL_TAR_BACK/QUIT），漏了自动路径，
+--   导致 FightMask 一直保持 active 压暗画面直到整场战斗退出。
+--
+-- 修法（不取消玩家的唤醒操作！严格遵守 A3/A4，绝不触碰 Net.registerAckHand）：
+--   刀 1：包装 FightNavView.OnAuto（luaHandler 按名查表），仅在 orig 执行后 togAuto.IsOn==true
+--         （1-3 新手禁自动被拦拉回 false 时不误清遮罩）幂等收起激活的 FightMask。
+--   刀 2：包装 FightModule.autoSelSkill（module("FightModule", package.seeall) 按名调用），
+--         兜住 onFightAuto / onFightLoopEnd2 / 超时自动选技全路径。
+-- ═══════════════════════════════════════════════════════════════════════════
+local psElemAutoOnAutoWrapped = false
+local psElemAutoSelWrapped = false
+local psElementAutoMaskInstalled = false
+
+local function psHideFightMaskIfActive()
+	local FMgr = rawget(_G, "FightMgr")
+	if type(FMgr) ~= "table" then
+		return false
+	end
+	local fm = FMgr.fightMask
+	if type(fm) ~= "table" then
+		return false
+	end
+	local obj = fm.myObj
+	if obj == nil then
+		return false
+	end
+	local okActive, active = pcall(function() return obj.activeInHierarchy end)
+	if not (okActive and active) then
+		return false
+	end
+	local SM = rawget(_G, "SceneModule")
+	if type(SM) == "table" and type(SM.hideMask) == "function" then
+		pcall(SM.hideMask)
+		return true
+	end
+	return false
+end
+
+function psInstallElementAutoMaskPatch()
+	if psElementAutoMaskInstalled then
+		return
+	end
+
+	if not psElemAutoOnAutoWrapped then
+		local FNM = rawget(_G, "FightNavModule")
+		local cls = (type(FNM) == "table" and FNM.FightNavView) or rawget(_G, "FightNavView")
+		if type(cls) == "table" and type(cls.OnAuto) == "function" then
+			local origOnAuto = cls.OnAuto
+			cls.OnAuto = function(self, ...)
+				local ret = origOnAuto(self, ...)
+				if type(self) == "table" then
+					local tog = self.togAuto
+					if tog ~= nil then
+						local okOn, isOn = pcall(function() return tog.IsOn end)
+						if okOn and isOn == true then
+							psHideFightMaskIfActive()
+						end
+					end
+				end
+				return ret
+			end
+			psElemAutoOnAutoWrapped = true
+		end
+	end
+
+	if not psElemAutoSelWrapped then
+		local FMod = rawget(_G, "FightModule")
+		if type(FMod) == "table" and type(FMod.autoSelSkill) == "function" then
+			local origAutoSel = FMod.autoSelSkill
+			FMod.autoSelSkill = function(...)
+				psHideFightMaskIfActive()
+				return origAutoSel(...)
+			end
+			psElemAutoSelWrapped = true
+		end
+	end
+
+	if psElemAutoOnAutoWrapped and psElemAutoSelWrapped then
+		psElementAutoMaskInstalled = true
+		print("PS-ELEMENT-AUTO-MASK-INSTALLED")
 	end
 end

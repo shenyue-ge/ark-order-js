@@ -1776,6 +1776,12 @@ function sendMazeEnter(conn, opType) {
     theater = { id: 103370011, val: 0 };
     saveState();
   }
+  // R57：必须在 m_maze_enter_toc 之前无条件推编队详情，确保客户端同步执行 HeadHpItem.onGUI 时
+  // 内存里已有带完整 power_point/max_power_point 的 fightSkills（修复配技后进图/满血重进报错并跳过开场剧情）
+  const teamDetail = buildMazeTeamPayload(run);
+  if (teamDetail) {
+    conn.sendToc('m_role_servant_formation_toc', { detail: teamDetail });
+  }
   // ⚠️ op_type：客户端 MazeModule.m_maze_enter_toc 对 op_type != 0 走 EVENT_TIPS（把 op_type 当错误码），
   // 正常进图与战后返图均回 op_type: 0，确保走 openExplorePanel("updateNode") + 播放战后剧情！
   conn.sendToc('m_maze_enter_toc', {
@@ -1790,10 +1796,6 @@ function sendMazeEnter(conn, opType) {
     counter: Number(run.counter) || 0,
     op_type: 0,
   });
-  // 若携带续航残血/PP，补推 m_role_servant_formation_toc（客户端 updateFormationInfo + 派发 ON_MAP_TEAM_UPDATE 刷新顶部血条）
-  if (run.hpMap && Object.keys(run.hpMap).length) {
-    conn.sendToc('m_role_servant_formation_toc', { detail: buildMazeTeamPayload(run) });
-  }
   log(`[maze] 进入迷宫 chapter=${run.chapter} map=${cfg.mapID} pos=${run.pos} layer=${ch.layerMask} objs=${snap.event_obj_list.length} th=${theater.id} (reqOp=${opType})`);
 }
 
@@ -2409,6 +2411,7 @@ module.exports = {
   exploreRateOf,
   pushRedPoints,
   applyMazePersistenceToUnit,
+  buildMazeTeamPayload,
   settleBattleWon,
   onMazeBattleAbort,
   buildSnapshot,

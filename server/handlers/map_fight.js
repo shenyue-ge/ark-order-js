@@ -1535,6 +1535,7 @@ function fightOwnerStale(st) {
 
 module.exports = {
   fightOwnerStale,
+  formationPayloadForMap,
   mkAllyUnit, fightServantOf, allyEquipBonusOf,
   elementWireOf, elementWakeTimesOf, tickElementStates, activateElement, applyElementSupport,
   briefPosOf, TILE_OF_POS,

@@ -9,8 +9,8 @@ const GOLD = 100;    // ShopConst.COST_TYPE_Gold（金币）
 const SCORE_ID = 3;  // 兑换商店组货币：破碎之契（role_scores id 3，CfgShop.exchangeScoreMap[11].scoreType，誓约破除产出）
 
 // 开启的商店列表（m_shop_shops_toc.shops；4=购买水晶 走 SDK 真钱支付不开；11/12=兑换商店组，货币=破碎之契 score3；
-// 14=演武补给，货币=演武铸币 score1；其余兑换商店 13 集樱/15 试炼等未实现不开）
-const OPEN_SHOPS = [1, 2, 3, 5, 11, 12, 14, 50];
+// 14=演武补给，货币=演武铸币 score1；50=环游兑换；62=晨曦之终「绿洲小摊」score19 星砂；其余未实现不开）
+const OPEN_SHOPS = [1, 2, 3, 5, 11, 12, 14, 50, 62];
 
 // 商店5 辅助道具（常驻）。goodsId 5004 = 客户端 FamilyMgr 硬编码的改名卡档位，勿改。
 const SHOP5_GOODS = [

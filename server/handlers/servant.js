@@ -1150,7 +1150,31 @@ m_servant_skill_op_tos(conn, obj) {
   b.using_skills = cur;
   saveState();
   conn.sendToc('m_servant_skill_op_toc', { servant_id: sid, using_ids: cur, team_id: teamId });
-  log(`[servant] 技能op servant=${sid} ${skillId === 0 ? '卸下' : '装备'} pos=${pos} → [${cur.join(',')}]`);
+  // R57：客户端 ServantModule.m_servant_skill_op_toc 会原地清空共享表 slot1.fightSkills 并塞入缺
+  // power_point/max_power_point 的裸 { skill_id }，导致随后 HeadHpItem/HeadPPItem 算术 nil 崩溃。
+  // 紧随补推受影响编队（覆盖老编队 1..4 与新编队 501+）的 m_role_servant_formation_toc 重建完整 PP，
+  // 且按「活跃迷宫队 / 主线 deadTeams / 常规队」三路保真，不洗掉迷宫残血或主线死队 hp=0。
+  const affectedTeamIds = new Set();
+  for (const [k, f] of Object.entries(S.formations || {})) {
+    const fid = Number(k);
+    if (!(fid > 0) || !f) continue;
+    const inField = Array.isArray(f.field) && f.field.some(x => Number(x) === sid);
+    const inBench = Array.isArray(f.bench) && f.bench.some(x => Number(x) === sid);
+    if (inField || inBench) affectedTeamIds.add(fid);
+  }
+  if (teamId > 0 && S.formations && S.formations[teamId]) affectedTeamIds.add(teamId);
+  for (const fid of affectedTeamIds) {
+    let detail;
+    if (S.mazeState && S.mazeState.run && Number(S.mazeState.run.teamId) === fid) {
+      detail = require('./maze').buildMazeTeamPayload(S.mazeState.run);
+    } else if (S.mapState && !S.mapState.mazeRun && Array.isArray(S.mapState.deadTeams) && S.mapState.deadTeams.includes(fid)) {
+      detail = require('./map_fight').formationPayloadForMap(fid, fid);
+    } else {
+      detail = buildFormation(fid, S.formations[fid]);
+    }
+    if (detail) conn.sendToc('m_role_servant_formation_toc', { detail });
+  }
+  log(`[servant] 技能op servant=${sid} ${skillId === 0 ? '卸下' : '装备'} pos=${pos} → [${cur.join(',')}] 同步编队=[${Array.from(affectedTeamIds).join(',')}]`);
 },
 // ---- 训练（吃结晶获取经验升级）----
 // 官方流程：客户端 toTrain 发 items=[{id:材料typeId, val:数量}]，服务端扣材料+金币 →

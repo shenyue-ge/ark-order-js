@@ -121,10 +121,41 @@ function itemToAsset(typeId) {
   if (typeId === A.ITEM_FUEL) return { kind: 'score', id: A.SCORE_FUEL };
   return null;
 }
+// 水晶双档统一口径（工作指南 D24② / GlobalData.lua）：总额 = gold + gold_given；扣费优先扣 gold_given 不足再扣 gold
+function crystalTotal() {
+  return (Number(S.roleAsset.gold) || 0) + (Number(S.roleAsset.gold_given) || 0);
+}
+function costCrystal(cost) {
+  let left = Math.max(0, Number(cost) || 0);
+  const given = Number(S.roleAsset.gold_given) || 0;
+  const takeGiven = Math.min(given, left);
+  S.roleAsset.gold_given = given - takeGiven;
+  left -= takeGiven;
+  if (left > 0) S.roleAsset.gold = Math.max(0, (Number(S.roleAsset.gold) || 0) - left);
+}
+function pushArkRewardPopup(conn, rewards) {
+  if (!conn || !Array.isArray(rewards) || !rewards.length) return;
+  const goods = rewards
+    .filter(r => r && Number(r.type) > 0 && Number(r.num) > 0)
+    .map(r => ({
+      id: 0,
+      type_id: Number(r.type),
+      cur_num: Math.floor(Number(r.num)),
+      bag_type: L.bagTypeOf(Number(r.type)),
+    }));
+  if (!goods.length) return;
+  conn.sendToc('m_goods_update_toc', {
+    goods,
+    type: 1,
+    reward_type: 0,
+    replace_list: [],
+  });
+}
+
 function countOf(typeId) {
   const a = itemToAsset(typeId);
   if (!a) return S.bagGoods.filter(g => g.type_id === typeId).reduce((s, g) => s + Number(g.cur_num || 0), 0);
-  if (a.kind === 'gold') return S.roleAsset.gold;
+  if (a.kind === 'gold') return crystalTotal();
   if (a.kind === 'silver') return S.roleAsset.silver;
   return getScore(a.id);
 }
@@ -137,7 +168,7 @@ function countOf(typeId) {
 function spend(typeId, num, out) {
   const a = itemToAsset(typeId);
   if (a) {
-    if (a.kind === 'gold') S.roleAsset.gold = Math.max(0, S.roleAsset.gold - num);
+    if (a.kind === 'gold') costCrystal(num);
     else if (a.kind === 'silver') S.roleAsset.silver = Math.max(0, S.roleAsset.silver - num);
     else S.roleAsset.scores[a.id] = Math.max(0, getScore(a.id) - num);
     if (out) out.assets.add(a.kind === 'score' ? `score:${a.id}` : a.kind);
@@ -170,8 +201,8 @@ function pushSpend(conn, out) {
 function grantReward(conn, typeId, num) {
   const a = itemToAsset(typeId);
   if (a) {
-    if (a.kind === 'gold') { S.roleAsset.gold += num; L.pushAssetChange(conn); }
-    else if (a.kind === 'silver') { S.roleAsset.silver += num; L.pushAssetChange(conn); }
+    if (a.kind === 'gold') { S.roleAsset.gold_given = (Number(S.roleAsset.gold_given) || 0) + num; L.pushAssetChange(conn); }
+    else if (a.kind === 'silver') { S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + num; L.pushAssetChange(conn); }
     else addScore(conn, a.id, num);
   } else {
     // conn 必须透传：奖励里的誓灵代币（54004 特殊召唤：加塔诺托亚=32642009、74000 记录·七=31141007）
@@ -830,11 +861,33 @@ const handlers = {
         saveState();
         log(`[ark] 资源点 #${ev.oid} 收集 ${n} 科研点（${ev.gain}/${ev.limit}）`);
       }
-    } else if (ev.type === 4 && ev.state === 0) {
-      ev.state = 1;
-      for (const t of ev.rewards) grantReward(conn, t, 1);
-      saveState();
-      log(`[ark] 宝藏 #${ev.oid} 开启：${ev.rewards.join(',')}`);
+      // R56：客户端收 m_ark_get_reward_toc 后会派发 ARK_MAP_REWARD_GET 立即重调 onClick()，
+      // 须按 resource_update(can_gain:0) → get_reward_toc → (n>0)goods_update(op=1) 严格序下发：
+      // 既彻底阻断无限重发死循环，又让 broadcastLayer 顶层获得弹窗稳盖刷新后的详情面板之上。
+      conn.sendToc('m_ark_resource_update_toc', {
+        event_id: ev.oid,
+        gain: ev.gain,
+        can_gain: ev.canGain,
+        next_refresh: ev.gain >= ev.limit ? 0 : now() + 3600,
+      });
+      conn.sendToc('m_ark_get_reward_toc', { map_id: obj.map_id, event_id: obj.event_id, nth: obj.nth || 0 });
+      if (n > 0) pushArkRewardPopup(conn, [{ type: ev.baseReward, num: n }]);
+      return;
+    }
+    if (ev.type === 4) {
+      const granted = [];
+      if (ev.state === 0) {
+        ev.state = 1;
+        for (const t of (ev.rewards || [])) {
+          const qty = (A.TREASURE_ITEM_QTY && A.TREASURE_ITEM_QTY[t]) || 1;
+          granted.push(grantReward(conn, t, qty));
+        }
+        saveState();
+        log(`[ark] 宝藏 #${ev.oid} 开启：${granted.map(r => `${r.type}x${r.num}`).join(',')}`);
+      }
+      conn.sendToc('m_ark_get_reward_toc', { map_id: obj.map_id, event_id: obj.event_id, nth: obj.nth || 0 });
+      if (granted.length) pushArkRewardPopup(conn, granted);
+      return;
     }
     conn.sendToc('m_ark_get_reward_toc', { map_id: obj.map_id, event_id: obj.event_id, nth: obj.nth || 0 });
   },
@@ -848,6 +901,7 @@ const handlers = {
     rewards.push(grantReward(conn, A.ITEM_SCIENCE, sciGain));
     tierClearEffect(ev);
     saveState();
+    pushArkRewardPopup(conn, rewards);
     conn.sendToc('m_ark_mop_up_toc', { map_id: obj.map_id, event_id: obj.event_id });
     // 界面刷新依赖 info 重推
     conn.sendToc('m_ark_info_toc', {
@@ -978,13 +1032,18 @@ const handlers = {
     if (!q) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
     const remain = Math.max(0, q.end_time - now());
     const cost = Math.min(Math.ceil(remain / 3600) * 3600, 50000); // 客户端 getSpeedText 同式
-    S.roleAsset.gold = Math.max(0, S.roleAsset.gold - cost);
+    if (crystalTotal() < cost) {
+      log(`[ark] 加速研发拒绝 id=${obj.id} 水晶不足（需 ${cost} 有 ${crystalTotal()}）`);
+      conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+      return;
+    }
+    costCrystal(cost);
     L.pushAssetChange(conn);
     q.end_time = now();
     saveState();
     conn.sendToc('m_tech_tree_speed_up_toc', { update: [q] });
     settleExpiredQueue(conn); // 加速即到期：立刻结算（不等下个心跳）
-    log(`[ark] 加速研发 ${obj.id} 水晶-${cost}`);
+    log(`[ark] 加速研发 ${obj.id} 水晶-${cost}（余 gold=${S.roleAsset.gold} given=${S.roleAsset.gold_given}）`);
   },
   // —— 指令战 ——
   m_copy_war_tos(conn, obj) {

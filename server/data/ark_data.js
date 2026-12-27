@@ -62,6 +62,17 @@ const TREASURE_POOLS = {
   64: [27000000, 27000001],           // 核心晶组
   65: [21050001],                     // 圣器箱子
 };
+// 宝藏开启发放数量（本地服自定，可调；p_ark_reward.reward 仅传 typeId 列表，避免货币类发 1 水晶/1 金币）
+const TREASURE_ITEM_QTY = {
+  30000000: 50,    // 水晶（赠送 gold_given）
+  30000003: 2000,  // 金币
+  60000138: 500,   // 科研点
+  60000139: 1,     // 火种
+  20000030: 1,     // 超物质
+  27000000: 10,    // 核心晶组Lv1
+  27000001: 5,     // 核心晶组Lv2
+  21050001: 1,     // 万邦神迹
+};
 
 // 誓灵战斗力（本地服口径：等级为主 + 星级/突破 + 投入折算）
 // star 缺省 2 = 官方出生星级（ServantConfigVO.ctor 的 star 初值），进化后真实存 2~5
@@ -77,5 +88,5 @@ module.exports = {
   SCIENCES, CARDS, EVENTS, CARD_GRANTS, BASE,
   SCORE_SCIENCE, SCORE_FIRE, SCORE_FUEL, ITEM_SCIENCE, ITEM_FIRE, ITEM_FUEL, ITEM_MATTER,
   enemyUnitPower, enemyBatchCount, enemyUnitCount, GRUNT_TYPES, ELITE_POOLS,
-  RES_PROFILE, TREASURE_POOLS, servantPower,
+  RES_PROFILE, TREASURE_POOLS, TREASURE_ITEM_QTY, servantPower,
 };

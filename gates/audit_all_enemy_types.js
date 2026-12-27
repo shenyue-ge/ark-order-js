@@ -39,11 +39,10 @@ const ST = require(path.join(ROOT, 'server', 'data', 'servant_types'));
 const ES = require(path.join(ROOT, 'server', 'data', 'enemy_skin'));
 const skinCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'skin_config.json'), 'utf8'));
 
-// 明确待办豁免（选项 A：严守 A 组边界；对应其他分组修复落地后必须立即删除条目）：
+// 明确待办豁免（对应分组修复落地后必须立即删除条目；R64 maze_data:1643005 已在 D 组清零）：
 // 键格式：`${source}:${type}`
 const KNOWN_TODO_WAIVERS = new Map([
-  ['maze_data:1643005', 'R64②（B 组待修：maze_data.js 非法敌方 1643005）'],
-  ['daily_copy_data:1521014', 'R72（C 组待修：daily_copy_data.js 无 Spine 敌方 1521014）'],
+  ['daily_copy_data:1521014', 'R72（E 组待修：daily_copy_data.js 无 Spine 敌方 1521014）'],
 ]);
 
 function skinValidAt(type, lv) {

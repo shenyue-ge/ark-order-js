@@ -199,7 +199,7 @@ const MAZE_SPECIAL_BATTLES = {
   },
   1571035003: {
     name: '荷鲁斯的练习', dropPoolId: 5003, sandReward: 30,
-    waves: [[{ type: 1643005, level: 55 }, { type: 1631005, level: 53 }]],
+    waves: [[{ type: 1643004, level: 55 }, { type: 1631005, level: 53 }]],
   },
   1571035004: {
     name: '索贝克的突击检查', dropPoolId: 5004, sandReward: 30,
@@ -242,7 +242,7 @@ const MAZE_SPECIAL_BATTLES = {
     waves: [
       [
         {
-          type: 1643005, level: 62, name: '困倦的猎鹰-荷鲁斯', morphId: 114,
+          type: 1643004, level: 62, name: '困倦的猎鹰-荷鲁斯', morphId: 114,
           hpBars: [1850, 2100], bossAlwaysHit: true,
           phaseBuff: { cleanse: true, statUp: [[102, 1], [105, 1]], shieldPct: 0.12 },
         },
@@ -257,7 +257,7 @@ const MAZE_SPECIAL_BATTLES = {
     waves: [
       [
         {
-          type: 1643005, level: 70, name: '困倦的猎鹰-荷鲁斯', morphId: 115,
+          type: 1643004, level: 70, name: '困倦的猎鹰-荷鲁斯', morphId: 115,
           hpBars: [2379, 2517, 2747], bossAlwaysHit: true, bossImmuneNature: 3,
           phaseBuff: { cleanse: true, statUp: [[102, 2], [105, 1]], shieldPct: 0.15 },
         },
@@ -271,7 +271,7 @@ const MAZE_SPECIAL_BATTLES = {
     waves: [
       [
         {
-          type: 1643005, level: 75, name: '困倦的猎鹰-荷鲁斯', morphId: 116,
+          type: 1643004, level: 75, name: '困倦的猎鹰-荷鲁斯', morphId: 116,
           hpBars: [2547, 2847, 3031], bossAlwaysHit: true, bossImmuneStatus: true, bossImmuneNature: 3,
           phaseBuff: { cleanse: true, statUp: [[102, 2], [103, 1], [105, 2]], shieldPct: 0.18 },
         },
@@ -285,7 +285,7 @@ const MAZE_SPECIAL_BATTLES = {
     waves: [
       [
         {
-          type: 1643005, level: 80, name: '困倦的猎鹰-荷鲁斯', morphId: 117,
+          type: 1643004, level: 80, name: '困倦的猎鹰-荷鲁斯', morphId: 117,
           hpBars: [2850, 3150, 3480], bossAlwaysHit: true, bossImmuneStatus: true, bossImmuneNature: 3,
           phaseBuff: { cleanse: true, statUp: [[102, 2], [103, 1], [104, 1], [105, 2]], shieldPct: 0.22 },
         },
@@ -415,7 +415,7 @@ const MAZE_SPECIAL_BATTLES = {
           hpBars: [3451, 3688, 4017], bossImmuneStatus: true, bossImmuneNature: 6, bossLifesteal: 0.35,
           phaseBuff: { cleanse: true, statUp: [[101, 2], [102, 2], [103, 2], [104, 2]], shieldPct: 0.25 },
         },
-        { type: 1643005, level: 90 },
+        { type: 1643004, level: 90 },
         { type: 1645001, level: 90 },
       ],
     ],

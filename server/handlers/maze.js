@@ -51,6 +51,105 @@ const CB_NEXT_THEATER = 99900002;
 const ENABLED_CHAPTERS = new Set([1571, 1572, 1573]);
 const RED_POINT_OF_CH = { 1571: 58, 1572: 59, 1573: 60 }; // RedPointConst.MAZE_1/2/3
 
+// 启动预计算：自动寻路跳过的剧情集合（MazeModule.playTheater 命中 checkAutoSkipTheater 时会绕过回调，
+// R61 延迟弹窗据此在自动跳过分支退回 reward_type=0 即时弹出，防止 BagMgr.delyShowGetList 滞留）
+const AUTO_SKIP_THEATERS = (() => {
+  const set = new Set();
+  for (const arr of Object.values(D.AUTO_ROUTES || {})) {
+    for (const r of (arr || [])) {
+      for (const th of (r.skipTheater || [])) set.add(Number(th));
+    }
+  }
+  return set;
+})();
+
+// 启动预计算：Map 2000 / Map 3000 各格所属区域（3 座独立孤岛），供 R62 传送刷区号与 R63 纯内存旧档自愈共用（零重复 BFS）
+const NODE_TO_AREA = (() => {
+  const res = {};
+  for (const mapID of [2000, 3000]) {
+    const mp = D.MAPS[mapID];
+    if (!mp || !mp.nodes || !Array.isArray(mp.entries)) continue;
+    const m = {};
+    for (let i = 0; i < mp.entries.length; i++) {
+      const areaId = i + 1;
+      const start = Number(mp.entries[i]);
+      if (!mp.nodes[start]) continue;
+      const q = [start];
+      m[start] = areaId;
+      while (q.length) {
+        const cur = q.shift();
+        const nd = mp.nodes[cur];
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const np = (nd.x + dx) * 1000 + (nd.y + dy);
+          if (mp.nodes[np] && m[np] == null) {
+            m[np] = areaId;
+            q.push(np);
+          }
+        }
+      }
+    }
+    res[mapID] = m;
+  }
+  return res;
+})();
+
+function areaOfNode(cid, pos) {
+  const n = Number(cid);
+  const p = Number(pos);
+  const cfg = D.CHAPTERS[n];
+  const mp = cfg && D.MAPS[cfg.mapID];
+  if (!mp || !mp.nodes || !mp.nodes[p]) return 0;
+  if (n === 1572 || n === 1573) {
+    return (NODE_TO_AREA[cfg.mapID] && NODE_TO_AREA[cfg.mapID][p]) || 0;
+  }
+  if (n === 1571) {
+    const entryIdx = Array.isArray(mp.entries) ? mp.entries.indexOf(p) : -1;
+    if (entryIdx >= 0) return entryIdx + 1;
+    const layer = Number(mp.nodes[p].layer) || 1;
+    if (layer <= 2) return 1;
+    if (layer <= 4) return 2;
+    if (layer <= 6) return 3;
+    return 4;
+  }
+  return 0;
+}
+
+// R63 纯内存幂等旧档自愈：直接操作入参 ch，严禁调 st()/chapterSt()、严禁调 saveState()、严禁重复 BFS
+function healChapterUnlockedAreas(cid, ch) {
+  const n = Number(cid);
+  const cfg = D.CHAPTERS[n];
+  const mp = cfg && D.MAPS[cfg.mapID];
+  if (!mp) return;
+  if (n === 1571) {
+    if (hasDone(ch, 101001)) unlockArea(ch, 2);
+    if (hasDone(ch, 101801)) unlockArea(ch, 3);
+    if (hasDone(ch, 102106)) unlockArea(ch, 4);
+  } else if (n === 1572) {
+    if (hasDone(ch, 400201)) unlockArea(ch, 2);
+    if (hasDone(ch, 400501) || hasDone(ch, 400801) || hasDone(ch, 400808) || hasDone(ch, 400901) || ch.mainCleared) {
+      unlockArea(ch, 3);
+    }
+  } else if (n === 1573) {
+    if (hasDone(ch, 700402)) unlockArea(ch, 2);
+    if (hasDone(ch, 700405)) unlockArea(ch, 3);
+  }
+  const vis = new Set((ch.visited || []).map(Number));
+  if (Array.isArray(mp.entries)) {
+    for (let i = 0; i < mp.entries.length; i++) {
+      if (vis.has(Number(mp.entries[i]))) unlockArea(ch, i + 1);
+    }
+  }
+  if (n === 1572 || n === 1573) {
+    const m = NODE_TO_AREA[cfg.mapID];
+    if (m) {
+      for (const p of vis) {
+        const aid = m[p];
+        if (aid) unlockArea(ch, aid);
+      }
+    }
+  }
+}
+
 function defaultChapterState(cid) {
   return {
     opened: cid === 1571 ? CH_OPEN : CH_LAST,
@@ -126,6 +225,7 @@ function st() {
     if (!Array.isArray(ch.gotServants)) ch.gotServants = [];
     if (!ch.layerMask || ch.layerMask < 1) ch.layerMask = 1;
     if (!Number.isFinite(ch.rewardLv)) ch.rewardLv = 0;
+    healChapterUnlockedAreas(cid, ch);
   }
   if (!Number.isFinite(S.mazeState.eventNum)) S.mazeState.eventNum = 0;
   if (!Number.isFinite(S.mazeState.vitSandRem)) S.mazeState.vitSandRem = 0;
@@ -200,6 +300,20 @@ function addVisited(ch, pos) {
     return true;
   }
   return false;
+}
+
+// 统一记录探索格并同步探索率变更 + 红点（conn=null 时仅更新状态返回 oldRate/newRate 供调用方择机推送）
+function visitAndSyncRate(conn, ch, run, pos) {
+  const p = Number(pos);
+  const oldRate = exploreRateOf(run.chapter);
+  if (run && Array.isArray(run.passed) && !run.passed.includes(p)) run.passed.push(p);
+  addVisited(ch, p);
+  const newRate = exploreRateOf(run.chapter);
+  if (conn && newRate !== oldRate) {
+    conn.sendToc('m_maze_explore_change_toc', { chapter_id: run.chapter, explore: newRate });
+    pushRedPoints(conn);
+  }
+  return { oldRate, newRate };
 }
 
 // 迷宫体力换星砂（每消耗 10 体力自动得 1 星砂 score 19；第 3 章每 60 体力得 1 挑战券 score 20）
@@ -433,16 +547,17 @@ function buildCh1Snapshot(ch, run) {
     else addClick(200307, 1, 200308);
   }
 
-  // 8) 三处高难「拉的试炼」传送门 + 化身（常驻可挑战，首通发遗物箱）
-  addClick(300101, 1, 300101);
-  addClick(300105, hasDone(ch, 300105) ? 2 : 1, 300105);
+  // 8) 三处高难「拉的试炼」传送门 + 化身（R61：石像首通后 status=2 消 `?` 且常驻可点；BOSS 每轮仅可击败 1 次）
+  const defeatedInRun = new Set(Array.isArray(run && run.defeatedInRun) ? run.defeatedInRun.map(Number) : []);
+  addClick(300101, hasDone(ch, 300105) ? 2 : 1, 300101);
+  if (!defeatedInRun.has(300105)) addClick(300105, hasDone(ch, 300105) ? 2 : 1, 300105);
   if ((ch.layerMask & 4) !== 0) {
-    addClick(300201, 1, 300201);
-    addClick(300205, hasDone(ch, 300205) ? 2 : 1, 300205);
+    addClick(300201, hasDone(ch, 300205) ? 2 : 1, 300201);
+    if (!defeatedInRun.has(300205)) addClick(300205, hasDone(ch, 300205) ? 2 : 1, 300205);
   }
   if ((ch.layerMask & 16) !== 0) {
-    addClick(300301, 1, 300301);
-    addClick(300305, hasDone(ch, 300305) ? 2 : 1, 300305);
+    addClick(300301, hasDone(ch, 300305) ? 2 : 1, 300301);
+    if (!defeatedInRun.has(300305)) addClick(300305, hasDone(ch, 300305) ? 2 : 1, 300305);
   }
 
   // 9) 11 个宝箱（未开启者展示 status=2 宝箱图标、可点击领取）
@@ -468,35 +583,38 @@ function buildCh1Snapshot(ch, run) {
 function buildCh2Snapshot(ch) {
   const objs = [];
   const blocks = new Map();
-  const addBlock = (pos, mask, tipEventId) => {
+  const addBlock = (pos, mask, tipEventId, status = 1) => {
     blocks.set(pos, (blocks.get(pos) || 0) | mask);
-    if (tipEventId) objs.push({ id: tipEventId, status: 1, effect: EFF_BLOCKOUT, val: mask, event_id: tipEventId });
+    if (tipEventId) objs.push({ id: tipEventId, status, effect: EFF_BLOCKOUT, val: mask, event_id: tipEventId });
   };
   const addClick = (id, status, val) => {
     objs.push({ id, status: status || 1, effect: EFF_TRIGGER, val: val || id, event_id: id });
   };
 
   // 主线流程：400201(5,12) -> 400401(1,6) -> 400501(5,3) -> 400801(9,8 塞赫美特) -> 400808(11,4 荷鲁斯) -> 400901(15,2 拉)
+  // R64：全部 6 处障碍方向按 CfgMazeMap2000 邻居与墙贴图精校，3 道封闭门 400102/03/04 统一由 400901 解封并置 status=2
   if (!hasDone(ch, 400201)) addClick(400201, 1, 400201);
   if (!hasDone(ch, 400401)) {
     addClick(400401, 1, 400401);
-    addBlock(1006, 8, 400403);
+    addBlock(1006, 1, 400403, 1); // 拦右 R(b1) -> (2,6)
   }
   if (!hasDone(ch, 400501)) {
     addClick(400501, 1, 400501);
-    addBlock(9008, 1, 400102); // (9,8) 封闭门 1
   }
   if (!hasDone(ch, 400801)) {
     addClick(400801, 1, 400801);
-    addBlock(9008, 1, 400806);
-    addBlock(11007, 8, 400103); // (11,7) 封闭门 2
+    addBlock(9008, 8, 400806, 1); // 拦上 U(b8) -> (9,7)
   }
   if (!hasDone(ch, 400808)) {
     addClick(400808, 1, 400808);
-    addBlock(11004, 1, 400813);
-    addBlock(11005, 8, 400104); // (11,5) 封闭门 3
+    addBlock(11004, 8, 400813, 1); // 拦上 U(b8) -> (11,3)
   }
-  if (!hasDone(ch, 400901)) addClick(400901, 1, 400901);
+  if (!hasDone(ch, 400901)) {
+    addClick(400901, 1, 400901);
+    addBlock(9008, 4, 400102, 2);  // (9,8) 封闭门 1：拦左 L(b4) -> (8,8) 支线（与 400806 共存合成 mask=12）
+    addBlock(11007, 2, 400103, 2); // (11,7) 封闭门 2：拦下 D(b2) -> (11,8) 支线
+    addBlock(11005, 1, 400104, 2); // (11,5) 封闭门 3：拦右 R(b1) -> (12,5) 支线（消除原 b8 主路死锁）
+  }
 
   // 6 只音符家具宝箱（500101..500106 -> 45000006..45000011）
   for (const eidStr of Object.keys(D.CH2_CHESTS)) {
@@ -521,9 +639,13 @@ function buildCh2Snapshot(ch) {
   // 塞赫美特（600801 @ 15002，主线 400901 完成后开启）
   if (hasDone(ch, 400901)) addClick(600801, 1, 600802);
   // 努特（1100101 @ 3009 -> 1100103 @ 5003 -> 1100108 @ 5003）
-  if (!hasDone(ch, 1100101)) addClick(1100101, 1, 1100101);
-  else if (!hasDone(ch, 1100103)) addClick(1100103, 1, 1100103);
-  else addClick(1100108, 1, 1100109);
+  // R63：(5,3) 同时挂载主线开门 400501，须待 400501 完成或 mainCleared（兼容 GM 999）后才显示努特周回，防止遮挡 400501
+  if (!hasDone(ch, 1100101)) {
+    addClick(1100101, 1, 1100101);
+  } else if (hasDone(ch, 400501) || ch.mainCleared) {
+    if (!hasDone(ch, 1100103)) addClick(1100103, 1, 1100103);
+    else addClick(1100108, 1, 1100109);
+  }
 
   // 3 尊神秘雕像（1100201..03）
   for (const stId of [1100201, 1100202, 1100203]) {
@@ -561,14 +683,14 @@ function buildCh3Snapshot(ch) {
   }
   if (!hasDone(ch, 700606)) {
     addClick(700606, 1, 700606);
-    addBlock(12001, 1, 700618);
+    addBlock(12001, 2, 700618); // R64 同源修正：拦下 D(b2) -> (12,2)
   }
   if (!hasDone(ch, 700706)) addClick(700706, 1, 700706);
 
   // 索贝克三战链：700802(4,3) -> 700808(3,1) -> 700815(1,2)
   if (!hasDone(ch, 700802)) {
     addClick(700802, 1, 700802);
-    addBlock(4003, 8, 700806);
+    addBlock(4003, 4, 700806); // R64 同源修正：拦左 L(b4) -> (3,3)
   }
   if (!hasDone(ch, 700808)) {
     addClick(700808, 1, 700808);
@@ -586,14 +708,14 @@ function buildCh3Snapshot(ch) {
   }
   if (!hasDone(ch, 700904)) {
     addClick(700904, 1, 700904);
-    addBlock(8012, 4, 700103); // 见面后开启的门
-    addBlock(7011, 2, 700104);
+    addBlock(8012, 1, 700103); // R64 同源修正：拦右 R(b1) -> (9,12) 捉迷藏支线（消除原 b4 主线死锁）
+    addBlock(7011, 4, 700104); // R64 同源修正：拦左 L(b4) -> (6,11) 四大天王支线
   }
 
   // 支线一：勇者与四大天王/哥布林（701002 -> 701009 -> 701016）
   if (!hasDone(ch, 701002)) {
     addClick(701002, 1, 701002);
-    addBlock(3012, 2, 701007);
+    addBlock(3012, 4, 701007); // R64 同源修正：拦左 L(b4) -> (2,12)
   }
   if (!hasDone(ch, 701009)) {
     addClick(701009, 1, 701009);
@@ -650,10 +772,27 @@ function buildSnapshot(cid, run) {
   return { event_obj_list: [], blockout_list: [] };
 }
 
-function encodeVisitedList(ch, run) {
-  const passedSet = new Set((run && run.passed) || []);
-  const all = new Set(ch.visited);
+function encodeVisitedList(ch, run, cid) {
+  const targetCid = cid != null ? Number(cid) : (run ? Number(run.chapter) : 0);
+  const inThisRun = !!(run && targetCid > 0 && Number(run.chapter) === targetCid);
+  const passedSet = new Set((inThisRun && run.passed) || []);
+  const all = new Set((ch.visited || []).map(Number));
   for (const p of passedSet) all.add(p);
+  // R62：仅活跃探索本章节内，对「已解锁区域 ∧ 目标层已开放 ∧ 曾访问过(∈all)」的入口门置 status=1，
+  // 让 MazeSmallMapPanel.onNodeClick 判定 isPassed()==true 允许传送，同时不往 list 塞未访格保持探索率 0 膨胀
+  if (inThisRun) {
+    const cfg = D.CHAPTERS[targetCid];
+    const mp = cfg && D.MAPS[cfg.mapID];
+    if (mp && Array.isArray(mp.entries)) {
+      for (const aid of (ch.unlockedAreas || [])) {
+        const ep = Number(mp.entries[Number(aid) - 1]);
+        const nd = ep && mp.nodes[ep];
+        if (nd && ((ch.layerMask & (1 << (nd.layer - 1))) !== 0) && all.has(ep)) {
+          passedSet.add(ep);
+        }
+      }
+    }
+  }
   return Array.from(all).map(p => D.encodePos(p, passedSet.has(p) ? 1 : 0));
 }
 
@@ -714,6 +853,7 @@ function prepareMazeBattle(conn, copyId, meta) {
     isAutoEnd: !!(meta && meta.isAutoEnd),
     endTheater: (meta && meta.endTheater) || 0,
     firstReward: (meta && meta.firstReward) || null,
+    delayPopup: !!(meta && meta.delayPopup),
   };
   saveState();
   const team = buildMazeTeamPayload(run);
@@ -869,11 +1009,22 @@ function settleBattleWon(conn, copyId, fightSt, cfg) {
     const ev = Number(pb.onWinEvent);
     const wasDone = ev > 0 && hasDone(ch, ev);
     if (ev > 0) markDone(ch, ev);
+    if (ev === 300105 || ev === 300205 || ev === 300305) {
+      if (!Array.isArray(run.defeatedInRun)) run.defeatedInRun = [];
+      if (!run.defeatedInRun.includes(ev)) run.defeatedInRun.push(ev);
+    }
 
     // 首通专属奖励（如高难拉/荷鲁斯/奥西里斯遗物箱、41000003 沙上楼阁头像框、45000011 音符家具、挑战券）
+    // R61：始终即时入包落盘（防断线丢奖）；若 delayPopup=true 则不进结算面板，改走返图 REWARD_TYPE_MAZE_DELAY(7) 剧情后弹窗
     if (!wasDone && pb.firstReward) {
-      rewards.push([pb.firstReward.id, pb.firstReward.num || 1]);
-      itemRewardsForPanel.push({ type: pb.firstReward.id, num: pb.firstReward.num || 1 });
+      const rNum = pb.firstReward.num || 1;
+      rewards.push([pb.firstReward.id, rNum]);
+      if (pb.delayPopup) {
+        if (!Array.isArray(run.pendingDelayRewards)) run.pendingDelayRewards = [];
+        run.pendingDelayRewards.push({ id: pb.firstReward.id, num: rNum });
+      } else {
+        itemRewardsForPanel.push({ type: pb.firstReward.id, num: rNum });
+      }
     }
 
     // 雕像 2 胜后发放钥匙 60000007
@@ -888,8 +1039,9 @@ function settleBattleWon(conn, copyId, fightSt, cfg) {
     // 第三章索贝克终试炼 700815 胜利：自动传回中央大门 (7,4) 与斯芬克斯试炼对称，防止卡在孤岛 3
     if (ev === 700815) {
       run.pos = 7004;
-      if (!run.passed.includes(7004)) run.passed.push(7004);
-      addVisited(ch, 7004);
+      const nextArea = areaOfNode(run.chapter, 7004);
+      if (nextArea > 0) run.area = nextArea;
+      visitAndSyncRate(conn, ch, run, 7004);
     }
     // 第三章终战奥西里斯 700904 胜利：解锁 Layer 2 + 开启斯芬克斯/索贝克周回 + 主线通关
     if (ev === 700904) {
@@ -996,8 +1148,9 @@ function handleCh1TriggerId(conn, ch, run, id) {
   // 3) 传送回门 1 指令（100706：雕像 1 战后 103110072 选「返回之前封闭的门处」）
   if (id === 100706) {
     run.pos = 15004;
-    if (!run.passed.includes(15004)) run.passed.push(15004);
-    addVisited(ch, 15004);
+    const nextArea = areaOfNode(run.chapter, 15004);
+    if (nextArea > 0) run.area = nextArea;
+    visitAndSyncRate(conn, ch, run, 15004);
     saveState();
     conn.sendToc('m_maze_transfer_toc', { pos: 15004 });
     finishAndSync();
@@ -1166,8 +1319,8 @@ function handleCh1TriggerId(conn, ch, run, id) {
     unlockLayer(ch, 7);
     unlockArea(ch, 4);
     run.pos = 11014;
-    if (!run.passed.includes(11014)) run.passed.push(11014);
-    addVisited(ch, 11014);
+    run.area = 4;
+    visitAndSyncRate(conn, ch, run, 11014);
     finishAndSync();
     conn.sendToc('m_maze_transfer_toc', { pos: 11014 });
     pushTheaterNow(conn, 0, 103110221);
@@ -1237,17 +1390,17 @@ function handleCh1TriggerId(conn, ch, run, id) {
     return;
   }
 
-  // 20) 三处高难拉的试炼传送门（3001 / 3002 / 3003）
+  // 20) 三处高难拉的试炼传送门（3001 / 3002 / 3003；R61 落点改回走廊起点 10001/1005/6018 + 清 counter + 延迟弹窗 + 单轮防重）
   const raDefs = {
     300101: { kind: 'portal', th: 103130011 },
-    300103: { kind: 'jump', toPos: 14001, needLayer: 3, th: 103130012 },
-    300105: { kind: 'boss', preTh: 103130013, copyId: 1571010002, winTh: 103130014, reward: { id: 21007006, num: 1 } },
+    300103: { kind: 'jump', toPos: 10001, needLayer: 3, th: 103130012 },
+    300105: { kind: 'boss', preTh: 103130013, copyId: 1571010002, winTh: 103130014, reward: { id: 21007006, num: 1 }, delayPopup: true },
     300201: { kind: 'portal', th: 103130021 },
-    300203: { kind: 'jump', toPos: 2001, needLayer: 5, th: 103130022 },
-    300205: { kind: 'boss', preTh: 103130023, copyId: 1571010003, winTh: 103130024, reward: { id: 21007005, num: 1 } },
+    300203: { kind: 'jump', toPos: 1005, needLayer: 5, th: 103130022 },
+    300205: { kind: 'boss', preTh: 103130023, copyId: 1571010003, winTh: 103130024, reward: { id: 21007005, num: 1 }, delayPopup: true },
     300301: { kind: 'portal', th: 103130031 },
-    300303: { kind: 'jump', toPos: 1017, needLayer: 5, th: 103130032 },
-    300305: { kind: 'boss', preTh: 103130033, copyId: 1571010004, winTh: 103130034, reward: { id: 21007001, num: 1 } },
+    300303: { kind: 'jump', toPos: 6018, needLayer: 5, th: 103130032 },
+    300305: { kind: 'boss', preTh: 103130033, copyId: 1571010004, winTh: 103130034, reward: { id: 21007001, num: 1 }, delayPopup: true },
   };
   if (raDefs[id]) {
     const rd = raDefs[id];
@@ -1256,14 +1409,16 @@ function handleCh1TriggerId(conn, ch, run, id) {
     } else if (rd.kind === 'jump') {
       unlockLayer(ch, rd.needLayer);
       run.pos = rd.toPos;
-      if (!run.passed.includes(rd.toPos)) run.passed.push(rd.toPos);
-      addVisited(ch, rd.toPos);
+      run.counter = 0;
+      visitAndSyncRate(conn, ch, run, rd.toPos);
       finishAndSync();
       conn.sendToc('m_maze_transfer_toc', { pos: rd.toPos });
+      conn.sendToc('m_maze_update_counter_toc', { counter: 0 });
       pushTheaterNow(conn, 0, rd.th);
     } else {
+      if (Array.isArray(run.defeatedInRun) && run.defeatedInRun.includes(id)) return;
       playTheaterThenBattle(conn, run, rd.preTh, rd.copyId, {
-        onWinEvent: id, onWinTheater: rd.winTh, firstReward: rd.reward,
+        onWinEvent: id, onWinTheater: rd.winTh, firstReward: rd.reward, delayPopup: !!rd.delayPopup,
       });
     }
     return;
@@ -1348,8 +1503,8 @@ function handleCh2TriggerId(conn, ch, run, id) {
     unlockArea(ch, 2);
     L.addScore(conn, D.SCORE_STAR_SAND, 30);
     run.pos = 4009;
-    if (!run.passed.includes(4009)) run.passed.push(4009);
-    addVisited(ch, 4009);
+    run.area = 2;
+    visitAndSyncRate(conn, ch, run, 4009);
     finishAndSync();
     conn.sendToc('m_maze_transfer_toc', { pos: 4009 });
     playTheaterChain(conn, run, [103240021, 103240031]);
@@ -1369,8 +1524,8 @@ function handleCh2TriggerId(conn, ch, run, id) {
     unlockArea(ch, 3);
     L.addScore(conn, D.SCORE_STAR_SAND, 30);
     run.pos = 6010;
-    if (!run.passed.includes(6010)) run.passed.push(6010);
-    addVisited(ch, 6010);
+    run.area = 3;
+    visitAndSyncRate(conn, ch, run, 6010);
     finishAndSync();
     conn.sendToc('m_maze_transfer_toc', { pos: 6010 });
     pushTheaterNow(conn, 0, 103240051);
@@ -1531,8 +1686,8 @@ function handleCh3TriggerId(conn, ch, run, id) {
     unlockArea(ch, 2);
     L.addScore(conn, D.SCORE_MAZE_TICKET, 1);
     run.pos = 9003;
-    if (!run.passed.includes(9003)) run.passed.push(9003);
-    addVisited(ch, 9003);
+    run.area = 2;
+    visitAndSyncRate(conn, ch, run, 9003);
     finishAndSync();
     conn.sendToc('m_maze_transfer_toc', { pos: 9003 });
     pushTheaterNow(conn, 0, 103370042);
@@ -1544,8 +1699,8 @@ function handleCh3TriggerId(conn, ch, run, id) {
     unlockArea(ch, 3);
     L.addScore(conn, D.SCORE_MAZE_TICKET, 1);
     run.pos = 5005;
-    if (!run.passed.includes(5005)) run.passed.push(5005);
-    addVisited(ch, 5005);
+    run.area = 3;
+    visitAndSyncRate(conn, ch, run, 5005);
     finishAndSync();
     conn.sendToc('m_maze_transfer_toc', { pos: 5005 });
     pushTheaterNow(conn, 0, 103370043);
@@ -1574,8 +1729,8 @@ function handleCh3TriggerId(conn, ch, run, id) {
     markDone(ch, 700706);
     L.addScore(conn, D.SCORE_MAZE_TICKET, 2);
     run.pos = 7004;
-    if (!run.passed.includes(7004)) run.passed.push(7004);
-    addVisited(ch, 7004);
+    run.area = 1;
+    visitAndSyncRate(conn, ch, run, 7004);
     finishAndSync();
     conn.sendToc('m_maze_transfer_toc', { pos: 7004 });
     pushTheaterNow(conn, 0, 103370072);
@@ -1782,13 +1937,33 @@ function sendMazeEnter(conn, opType) {
   if (teamDetail) {
     conn.sendToc('m_role_servant_formation_toc', { detail: teamDetail });
   }
+  // R61：战后返图延迟弹窗（紧排在 m_maze_enter_toc 之前下发，确保先入 BagMgr.delyShowGetList，
+  // 待 MazeModule.playTheater 播完拉的战后对白后自动调用 checkDelyShowGetList 弹出金色遗物箱；
+  // 若无剧情或命自动跳过则退回 reward_type=0 即时弹，杜绝滞留）
+  if (Array.isArray(run.pendingDelayRewards) && run.pendingDelayRewards.length > 0) {
+    const delayItems = run.pendingDelayRewards.slice();
+    run.pendingDelayRewards = [];
+    saveState();
+    const canDelay = theater.id > 0 && !AUTO_SKIP_THEATERS.has(theater.id);
+    conn.sendToc('m_goods_update_toc', {
+      type: 1,
+      reward_type: canDelay ? 7 : 0,
+      goods: delayItems.map(it => ({
+        id: 0,
+        type_id: Number(it.id),
+        cur_num: Math.max(1, Number(it.num) || 1),
+        bag_type: L.bagTypeOf(Number(it.id)),
+      })),
+      replace_list: [],
+    });
+  }
   // ⚠️ op_type：客户端 MazeModule.m_maze_enter_toc 对 op_type != 0 走 EVENT_TIPS（把 op_type 当错误码），
   // 正常进图与战后返图均回 op_type: 0，确保走 openExplorePanel("updateNode") + 播放战后剧情！
   conn.sendToc('m_maze_enter_toc', {
     maze_id: cfg.mapID,
     pos: run.pos,
     born_point: run.bornPos,
-    list: encodeVisitedList(ch, run),
+    list: encodeVisitedList(ch, run, run.chapter),
     layer: ch.layerMask,
     blockout_list: snap.blockout_list,
     event_obj_list: snap.event_obj_list,
@@ -1891,7 +2066,7 @@ const handlers = {
     const curPos = (s.run && Number(s.run.chapter) === cid) ? s.run.pos : mp.entries[0];
     conn.sendToc('m_get_maze_chapter_detail_toc', {
       pos: curPos,
-      list: encodeVisitedList(ch, s.run),
+      list: encodeVisitedList(ch, s.run, cid),
       status: (s.run && Number(s.run.chapter) === cid) ? 1 : 0,
       event_obj_list: snap.event_obj_list,
       layer: ch.layerMask,
@@ -1985,6 +2160,8 @@ const handlers = {
       hpMap: {},
       maxHpMap: {},
       ppMap: {},
+      defeatedInRun: [],
+      pendingDelayRewards: [],
       pendingBattle: null,
       pendingTheater: null,
       pendingTheaterQueue: [],
@@ -2075,11 +2252,8 @@ const handlers = {
       return;
     }
 
-    const oldRate = exploreRateOf(run.chapter);
     run.pos = target;
-    if (!run.passed.includes(target)) run.passed.push(target);
-    addVisited(ch, target);
-    const newRate = exploreRateOf(run.chapter);
+    const { oldRate, newRate } = visitAndSyncRate(null, ch, run, target);
 
     // 清理上一格未消费的剧情队列/待开战状态，防跨格误触
     run.pendingTheaterQueue = [];
@@ -2163,8 +2337,12 @@ const handlers = {
     run.pendingTheaterQueue = [];
     run.pendingTheaterBattle = null;
     run.pos = target;
-    if (!run.passed.includes(target)) run.passed.push(target);
-    addVisited(ch, target);
+    // R62：任意落点（含入口门与跨区旧格）均经 areaOfNode 精准同步 run.area，确保后续遇敌/掉落归属正确区域
+    const nextArea = areaOfNode(run.chapter, target);
+    if (nextArea > 0) run.area = nextArea;
+    const entryIdx = Array.isArray(mp.entries) ? mp.entries.indexOf(target) : -1;
+    if (entryIdx >= 0) unlockArea(ch, entryIdx + 1);
+    visitAndSyncRate(conn, ch, run, target);
     saveState();
     conn.sendToc('m_maze_transfer_toc', { pos: target });
     if (Number(run.chapter) === 1571 && target === 15004) {
@@ -2412,6 +2590,10 @@ module.exports = {
   pushRedPoints,
   applyMazePersistenceToUnit,
   buildMazeTeamPayload,
+  areaOfNode,
+  encodeVisitedList,
+  NODE_TO_AREA,
+  AUTO_SKIP_THEATERS,
   settleBattleWon,
   onMazeBattleAbort,
   buildSnapshot,

@@ -123,6 +123,9 @@ def main():
         ('1l Combat effect wire gate',
          GATES,
          ['node', 'audit_combat_effect_wire.js', '--fail'], None),
+        ('1m Zero-ICU date key gate',
+         GATES,
+         ['node', 'audit_no_locale_date.js', '--fail'], None),
     ])
 
     if not no_pkg:

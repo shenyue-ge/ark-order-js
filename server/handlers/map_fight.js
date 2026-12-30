@@ -2044,6 +2044,7 @@ m_copy_fight_tos(conn, obj) {
       batches: batch > 1 ? Array.from({ length: batch }, () => one[0] || []) : null,
       ownerConn: conn,
     };
+    attachFriendHelper(conn, obj, S.fightState);
     conn.sendToc('m_copy_fight_toc', { copy_id: reqId, fight_id: fightId });
     log('[glast] 开战 barrier=' + stage.base + ' copy=' + reqId + ' 连战x' + batch);
     return;
@@ -2061,6 +2062,7 @@ m_copy_fight_tos(conn, obj) {
       fightId, round: 1, copyId: reqId, teamId: (S.mapState && S.mapState.lastId) || 1, monsterPos: 0,
       ownerConn: conn,
     };
+    attachFriendHelper(conn, obj, S.fightState);
     conn.sendToc('m_copy_fight_toc', { copy_id: reqId, fight_id: fightId });
     log(`[act] 天外来客开战 barrier=${base} copy=${reqId}`);
     return;
@@ -2074,6 +2076,7 @@ m_copy_fight_tos(conn, obj) {
   if (S.mapState) S.mapState.fightId = fightId;
   // monsterPos 开战时定格接敌节点（胜利时据此推进地图进度）
   S.fightState = { fightId, round: 1, copyId, teamId: (S.mapState && S.mapState.lastId) || 1, monsterPos: (S.mapState && S.mapState.fighting) || 0, ownerConn: conn };
+  attachFriendHelper(conn, obj, S.fightState);
   conn.sendToc('m_copy_fight_toc', {
     copy_id: copyId,
     fight_id: fightId,
@@ -3166,6 +3169,27 @@ function pushMonsterNum(conn, barrierId) {
   });
 }
 
+// R87：按客户端提交的 m_copy_fight_tos.helper（role_id）解析本次助战并挂接至 fightState。
+// 未选助战或无效 role_id 时保持 fightState.friendHelper 为 undefined（对既有战斗零扰动）。
+function attachFriendHelper(conn, obj, fightState) {
+  if (!fightState) return;
+  const helperId = Number(obj && obj.helper) || 0;
+  if (helperId <= 0) return;
+  const offer = require('./servant').resolveHelperOffer(conn, helperId);
+  if (!offer || !offer.rule) return;
+  fightState.friendHelper = offer;
+  log(`[fight] 助战生效 role=${offer.role_id}(${offer.role_name}) servant=${offer.servant_type} rule=${JSON.stringify(offer.rule)}`);
+}
+// R87：战斗胜利后按助战类型发放友情点（role_scores[2]：陌生人 +5 / 好友 +10，单场幂等不双发）
+function grantFriendHelperPoints(conn, st) {
+  if (!st || !st.friendHelper || st.friendHelperPtsAwarded) return 0;
+  st.friendHelperPtsAwarded = 1;
+  const pts = Number(st.friendHelper.friendType) === 1 ? 10 : 5;
+  L.addScore(conn, 2, pts);
+  log(`[fight] 助战胜利发放友情点 +${pts}（role=${st.friendHelper.role_id} servant=${st.friendHelper.servant_type}，现 ${L.getScore(2)}）`);
+  return pts;
+}
+
 // 胜利后处理：首掉誓灵（m_servant_update_toc 驱动客户端获取动画）+ 地图推进（怪消失/雾散/下一怪显现）
 // 客户端胜利后重进地图走 m_map_enter_tos → pushMapEnter 按进度出 obj_list；
 // 这里的主动推送供地图场景还活着时即时更新（死亡/散雾动画由 ON_OBJ_EXIT 的 type 驱动）
@@ -3199,6 +3223,8 @@ function onBattleWon(conn, fightId, st) {
     saveState();
     return;
   }
+  // R87：带助战通关（主线 BOSS / 曜日副本 / 活动副本均在提前 return 前统一结算 +5/+10 友情点）
+  grantFriendHelperPoints(conn, st);
   // 少女终末旅行活动关（合成配置标记 actCopy）：结算钩子（**不 return**——探索地图的节点推进/
   // 击败记录/通关推送全部走主线流程；钩子只补：节点掉落 + 主线 boss 首清计数/首通货 + 周回次数扣减
   // + 面板推送 + 小千日记任务联动）

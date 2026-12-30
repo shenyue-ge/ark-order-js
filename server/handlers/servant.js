@@ -12,6 +12,78 @@ const EV = require('../data/evolution_rules'); // 进化（升星）：星级门
 const { ordinarySkinWayOf } = require('../data/enemy_skin'); // 普通/进化皮 getWayID 归一化（与敌方进化皮共用单一真相源）
 const BK = require('../data/break_data');      // 突破（overstep）：吃誓灵数/金币/界限突破材料/官方错误码
 const { SERVANT_SKILLBOOK, skillLearnItemOf } = require('../data/skill_data');
+const HD = require('../data/helper_data');
+const CONTRIBUTOR_NAMES = require('../data/contributor_names');
+
+// ---- R87 BOSS 战 / 曜日副本助战随机池与会话绑定 ----
+// 第一真相源：conn._helperOffers（单连接会话内有效）；fallbackHelperOffers 作重连宽容回落（LRU 上限 64）。
+// role_id 按批次单调递增（910000 + batch*16 + i），杜绝重开面板覆盖旧选项或与玩家自身 roleId 冲突。
+const HELPER_OFFER_COUNT = 8;
+const HELPER_FALLBACK_MAX = 64;
+const fallbackHelperOffers = new Map();
+let helperOfferBatchSeq = 0;
+
+function pickBalancedHelpers(count) {
+  const chosen = [];
+  const chosenSet = new Set();
+  const usedNatures = new Set();
+  const pickFrom = (pool, want) => {
+    const cands = pool.filter(t => !chosenSet.has(t));
+    // Fisher-Yates 洗牌
+    for (let i = cands.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp;
+    }
+    // 优先覆盖尚未出现的属性，让面板展示与战术选择更丰富
+    cands.sort((a, b) => {
+      const ra = HD.ruleOf(a), rb = HD.ruleOf(b);
+      const na = ra ? ra.nature : 0, nb = rb ? rb.nature : 0;
+      const pa = (na > 0 && !usedNatures.has(na)) ? 0 : 1;
+      const pb = (nb > 0 && !usedNatures.has(nb)) ? 0 : 1;
+      return pa - pb;
+    });
+    for (let i = 0; i < want && i < cands.length; i++) {
+      const t = cands[i];
+      chosen.push(t);
+      chosenSet.add(t);
+      const r = HD.ruleOf(t);
+      if (r && r.nature > 0) usedNatures.add(r.nature);
+    }
+  };
+  pickFrom(HD.HELPER_ATK_POOL, Math.min(4, count));
+  pickFrom(HD.HELPER_DEF_POOL, Math.min(2, Math.max(0, count - chosen.length)));
+  pickFrom(HD.HELPER_POOL, Math.max(0, count - chosen.length));
+  return chosen;
+}
+
+function pickHelperNames(count) {
+  const pool = (Array.isArray(CONTRIBUTOR_NAMES) && CONTRIBUTOR_NAMES.length)
+    ? CONTRIBUTOR_NAMES.slice()
+    : ['御灵士', '星见者', '方舟旅人', '契约使者', '高天原访客', '奥林匹斯行者', '幻想守望者', '九霄客'];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+  }
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(pool[i % pool.length]);
+  return out;
+}
+
+function starForHelperServant(typeId) {
+  const color = Math.floor(Number(typeId) / 10000) % 10;
+  if (color >= 4) return 5;
+  if (color === 3) return 4;
+  return 3;
+}
+
+function resolveHelperOffer(conn, roleId) {
+  const rid = Number(roleId) || 0;
+  if (rid <= 0) return null;
+  if (conn && conn._helperOffers && conn._helperOffers.has(rid)) {
+    return conn._helperOffers.get(rid);
+  }
+  return fallbackHelperOffers.get(rid) || null;
+}
 
 // ---- 技能装备位（技能页签 listEquip 的 A/B/C 三槽）----
 // 官方链路：p_servant_detail.using_skill（3 元素，0=空槽）驱动装备栏；
@@ -1022,24 +1094,61 @@ m_helper_get_tos(conn) {
   log('[fight] helper_get 抑制（无助战，不弹加好友面板）');
   conn.sendToc('m_common_reply_toc', { proto_id: 0 });
 },
-// BOSS 战助战选择：CfgCopyDetail 的 BOSS 点（1010103）无 noHelp=1，客户端点开战
-// 会走 onOpenHelperPanel 发本协议拉助战列表（原版是好友/陌生人列表）。
-// 兜底回空列表 → 面板空白且无法开战。回一个固定"路人助战"：玩家选中后
-// CopyHelperItem.onClickBtnFight → toFight(copy_id, role_id) 正常进入 BOSS 战
+// BOSS 战 / 曜日副本助战选择（R87）：从 327 只合法非 ARTLESS 誓灵池每次随机提供 8 名助战
+// （均衡覆盖增伤/减伤与不同属性），按连接绑定 conn._helperOffers + 单调递增 role_id。
+// 选中后 CopyHelperItem.onClickBtnFight → m_copy_fight_tos{copy_id, helper: role_id}，
+// map_fight 挂接 friendHelper 供 fight_core 战斗乘区生效，胜利发放 +5 友情点（role_scores[2]）。
 m_servant_helper_info_tos(conn) {
-  conn.sendToc('m_servant_helper_info_toc', {
-    list: [{
-      role_id: 10001,
-      role_name: '御灵士',
-      type: 0,              // 陌生人（好友=1）；m_helper_get_tos 已抑制不会触发加好友弹窗
-      role_level: 100,
-      servant_type: 1331003, // 八岐大蛇（合法 type：面板按它取头像/属性边框，非法 id 会 getServantConfigVO 崩）
-      star: 5,
+  const nowSec = Math.floor(Date.now() / 1000);
+  const baseLv = Math.max(40, Math.min(100, Number(S.roleAsset && S.roleAsset.level) || 50));
+  const picked = pickBalancedHelpers(HELPER_OFFER_COUNT);
+  const names = pickHelperNames(picked.length);
+  const batchBase = 910000 + (++helperOfferBatchSeq) * 16;
+  if (conn) {
+    if (!conn._helperOffers) conn._helperOffers = new Map();
+    if (conn._helperOffers.size > HELPER_FALLBACK_MAX) {
+      const drop = conn._helperOffers.size - HELPER_FALLBACK_MAX;
+      let n = 0;
+      for (const k of conn._helperOffers.keys()) {
+        conn._helperOffers.delete(k);
+        if (++n >= drop) break;
+      }
+    }
+  }
+  const list = picked.map((servantType, i) => {
+    const roleId = batchBase + i + 1;
+    const roleName = names[i];
+    const delta = Math.floor(Math.random() * 11) - 5;
+    const roleLevel = Math.max(40, Math.min(100, baseLv + delta));
+    const star = starForHelperServant(servantType);
+    const rule = HD.ruleOf(servantType);
+    const offer = {
+      role_id: roleId,
+      role_name: roleName,
+      servant_type: servantType,
+      star,
+      friendType: 0, // 内部语义：0=陌生人(+5友情点), 1=好友(+10友情点)；对应协议 type 字段
+      rule,
+    };
+    if (conn && conn._helperOffers) conn._helperOffers.set(roleId, offer);
+    fallbackHelperOffers.set(roleId, offer);
+    while (fallbackHelperOffers.size > HELPER_FALLBACK_MAX) {
+      const oldestKey = fallbackHelperOffers.keys().next().value;
+      fallbackHelperOffers.delete(oldestKey);
+    }
+    return {
+      role_id: roleId,
+      role_name: roleName,
+      type: 0, // 陌生人（CopyHelperItem 显示「友情点+5」；m_helper_get_tos 已抑制不会弹加好友窗）
+      role_level: roleLevel,
+      servant_type: servantType,
+      star,
       title: [],
-      last_online_ts: Math.floor(Date.now() / 1000),
-    }],
+      last_online_ts: nowSec - (60 + Math.floor(Math.random() * 3540)),
+    };
   });
-  log('[fight] helper_info 回固定助战（BOSS 战选择）');
+  conn.sendToc('m_servant_helper_info_toc', { list });
+  log(`[fight] helper_info 随机下发 ${list.length} 名助战（[${list.map(x => `${x.role_id}:${x.servant_type}`).join(', ')}]）`);
 },
 // 学技能：客户端 m_servant_skill_learn_toc 直接 getServant(servant_id).studySkills 插入——
 // 兜底回包 servant_id=0 会让 getServant 返回 nil 崩，必须回显请求的 id/技能。
@@ -2075,5 +2184,5 @@ m_servant_decompose_tos(conn, obj) {
   pushLineupInfo: pushLineupInfo, pushLineupIfChanged: pushLineupIfChanged, unlockedLineups: unlockedLineups,
   usingSkillsOf: usingSkillsOf, knownSkillIds: knownSkillIds,
   teamsOfServant: teamsOfServant, syncServantTeamIds: syncServantTeamIds, pushServantsTeamChanges: pushServantsTeamChanges,
-  scrubServantRefs: scrubServantRefs,
+  scrubServantRefs: scrubServantRefs, resolveHelperOffer: resolveHelperOffer,
 };

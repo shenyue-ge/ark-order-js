@@ -2901,6 +2901,18 @@ const AOE_EFF_TYPES = new Set([1051, 1052, 1153, 1054, 1055, 1056, 1157, 1058, 1
 function isAoeEffType(effType) {
   return AOE_EFF_TYPES.has(Number(effType) || 0);
 }
+// R87：助战被动筛选匹配（CfgServant.helper：属性 + 物理/魔法/单体/群体）
+function helperSkillMatches(rule, cfg) {
+  if (!rule || !cfg) return false;
+  if (Number(rule.nature) > 0 && Number(cfg.nature) !== Number(rule.nature)) return false;
+  const k = rule.kind || '';
+  if (!k) return true;
+  if (k === 'phy') return Number(cfg.type) === 1;
+  if (k === 'mag') return Number(cfg.type) === 2;
+  if (k === 'single') return EFF_FOE_ONE.has(Number(cfg.effType));
+  if (k === 'aoe') return isAoeEffType(cfg.effType);
+  return false;
+}
 // 己方向的 effType（调用方据此判断“无目标时不得回落打敌人”）
 function isFriendEff(effType) {
   const e = Number(effType) || 0;
@@ -5655,6 +5667,15 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
     }
     let exclusiveOutInMul = 1.0;
     if (Number(cfg.power) > 0) {
+      // R87 助战被动乘区：type=1 己方出伤提高 pct%，type=2 己方承伤减少 pct%（无 friendHelper 时恒 1.0 零扰动）
+      const fh = battleState && battleState.friendHelper && battleState.friendHelper.rule;
+      if (fh && t.side !== actor.side && helperSkillMatches(fh, cfg)) {
+        if (fh.type === 1 && actor.side === 0) {
+          exclusiveOutInMul *= 1 + (Number(fh.pct) || 0) / 100;
+        } else if (fh.type === 2 && t.side === 0) {
+          exclusiveOutInMul *= Math.max(0, 1 - (Number(fh.pct) || 0) / 100);
+        }
+      }
       // 兴奋的秘泉（10168）：被祝福者造成的伤害翻倍（3回合；乘区与其它专属乘区同层）
       if ((actor.exciteSpringRounds || 0) > 0) exclusiveOutInMul *= (Number(actor.exciteSpringDmgMul) || 2.0);
       // 星之传承（10216）：2回合内己方伤害提升 30% / 低血 60%
@@ -15051,6 +15072,7 @@ module.exports = {
   settleSkill, sortActors, applySkillPriorities, SKILL_PRIO_TABLE, skillChanceMul, NATURE_WEEK, feelCritBonus, feelHitBonus,
   attrLvMul, hitDodgeLvMul, effectiveSpeed, initUnitBattleState, resetUnitForNextWave,
   applySkillEffects, checkUnitCanAct, settleRoundEndTicks, settleRoundStartTalents, settleBattleStartTalents,
+  helperSkillMatches,
   RELIC_ROUND_HEAL, splitEffectByTarget, sanitizeEffectTargets, isZeroAttrChange, flattenEffects, stripDeadTargetAfterSkillDmg, gainStat,
   featureFxEffect, FX_23090, FX_23100, FX_23120,
   PROP_CODES, PROP_ATTR_NAMES, PROP_FEATURE_IDS, BUFF_IDS, BUFF_FEATURE_IDS,

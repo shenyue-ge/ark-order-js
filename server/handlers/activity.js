@@ -269,17 +269,12 @@ function missionP(m) {
 }
 
 // ---- 日常/周常周期重置 ----
-// dailyKey=本地日期；weeklyKey=本周一的本地日期。存档里为空/过期时检查即触发一次重置
-//（group=2 日常：清计数+claimed+活跃度+宝箱领取记录；group=3 周常：清计数+claimed）
-function localDay(t) {
-  const d = new Date(t);
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-}
-function weekKey(t) {
-  const d = new Date(t);
-  d.setDate(d.getDate() - (d.getDay() + 6) % 7); // 回到本周一
-  return localDay(d);
-}
+// dailyKey=本地日期；weeklyKey=本周一的本地日期。统一复用 lib.js 零 ICU 依赖实现（R79）
+function localDay(t) { return L.localDayKey(t); }
+function weekKey(t) { return L.localWeekKey(t); }
+// D4-A（R79）：海外社交分享周常（20017 分享 1 次推特 / 20018 分享 1 次 Facebook）在离线单机不可完成，
+// 从下发列表与可领集合中过滤（剩余 15 项常规周常，不影响 20011 10/10 满箱）。
+const HIDDEN_MISSIONS = new Set([20017, 20018]);
 function checkMissionReset() {
   const st = S.missionState;
   const dk = localDay(Date.now()), wk = weekKey(Date.now());
@@ -316,9 +311,11 @@ function syncStateMissions(conn, opts) {
   checkMissionReset();
   const changed = [];
   const roleLv = Math.max(1, Number((S.roleAsset && S.roleAsset.level) || 1));
+  const curDay = localDay(Date.now());
   const curWeek = weekKey(Date.now());
   const ts = S.towerState;
   const towerWeekMax = (ts && ts.weekKey === curWeek) ? (Number(ts.weekMax) || 0) : 0;
+  const fBossToday = (S.familyState && S.familyState.bossDay === curDay) ? (Number(S.familyState.bossUseTimes) || 0) : 0;
   let feelRules = null;
   let goldFaithCache = null;
   const countGoldFaith = () => {
@@ -341,7 +338,7 @@ function syncStateMissions(conn, opts) {
     }
   };
   for (const m of MISSIONS) {
-    if (m.collab || S.missionState.claimed.includes(m.id)) continue;
+    if (m.collab || HIDDEN_MISSIONS.has(m.id) || S.missionState.claimed.includes(m.id)) continue;
     if (m.cond === 20) {
       setCounter(m, roleLv);
     } else if (m.cond === 27) {
@@ -357,6 +354,10 @@ function syncStateMissions(conn, opts) {
       setCounter(m, Math.max(prev, countGoldFaith()));
     } else if (m.cond === 23) {
       setCounter(m, towerWeekMax);
+    } else if (m.id === 10018 && m.cond === 24 && fBossToday > 0) {
+      // R77：当天已参演宝箱来袭的老存档单调回补日常 10018（不回补周常 20013，避免单日上限 10 污染周累计）
+      const prev = S.missionState.counters[m.id] || 0;
+      setCounter(m, Math.max(prev, fBossToday));
     }
   }
   if (changed.length) {
@@ -391,7 +392,7 @@ function advanceMissions(conn, ev) {
     }
   };
   for (const m of MISSIONS) {
-    if (S.missionState.claimed.includes(m.id)) continue;
+    if (HIDDEN_MISSIONS.has(m.id) || S.missionState.claimed.includes(m.id)) continue;
     if (!m.collab) {
       if (ev.passLevel != null) {
         if ((m.cond === 51 || m.cond === 52) && (m.args === ev.passLevel || m.args === '任意')) {
@@ -411,8 +412,13 @@ function advanceMissions(conn, ev) {
           bump(m, (S.missionState.counters[m.id] || 0) + 1);
         }
       }
-      if (ev.dailyCopy && m.cond === 13 && (m.args === '曜日' || m.args === '曜日' + ev.dailyCopy)) {
+      if (ev.dailyCopy && m.cond === 13 && (m.args === '曜日' || m.args === '曜日修炼' || m.args === '曜日' + ev.dailyCopy)) {
+        // R79：周常 20005 args="曜日修炼" 实为曜日全三章（修炼/进化/圣器）统称，全部计次
         bump(m, (S.missionState.counters[m.id] || 0) + 1);
+      }
+      if (ev.familyBoss && (m.cond === 24 || m.cond === 28)) {
+        // R77 & R79：派出演员参演宝箱来袭（日常 10018 cond=24 / 周常 20013 cond=28）
+        bump(m, (S.missionState.counters[m.id] || 0) + Number(ev.familyBoss));
       }
       if (ev.dispatch && m.cond === 9) {
         // 完成 N 次远征室派遣（CfgMission.conditionTip[9]）——日常 10010/10011、周常 20004
@@ -1543,7 +1549,7 @@ m_mission_list_tos(conn) {
   syncStateMissions(conn, { silent: true });
   conn.sendToc('m_mission_list_toc', {
     list: MISSIONS
-      .filter(m => !S.missionState.claimed.includes(m.id))
+      .filter(m => !HIDDEN_MISSIONS.has(m.id) && !S.missionState.claimed.includes(m.id))
       .map(missionP),
     activity: S.missionState.dailyActivity,
     activity_reward: S.missionState.activityReward,
@@ -1588,6 +1594,7 @@ m_mission_complete_tos(conn, obj) {
   };
   if (id === 0) {
     const batch = type > 0 ? MISSIONS.filter(m => m.group === type
+      && !HIDDEN_MISSIONS.has(m.id)
       && !S.missionState.claimed.includes(m.id)
       && (S.missionState.counters[m.id] || 0) >= m.num) : [];
     const byType = new Map();
@@ -1610,6 +1617,11 @@ m_mission_complete_tos(conn, obj) {
     if (byType.size) pushGoodsUpdate(conn, [...byType.values()], 1);
     conn.sendToc('m_mission_complete_toc', { id: 0, type, activity: S.missionState.dailyActivity });
     if (weeklyClaimed > 0) advanceMissions(conn, { weeklyMissionClaim: weeklyClaimed });
+    return;
+  }
+  if (HIDDEN_MISSIONS.has(id)) {
+    log(`[mission] 领取被拒 id=${id}（D4-A 已隐藏的离线不可完成分享任务）`);
+    conn.sendToc('m_common_reply_toc', { proto_id: 0 });
     return;
   }
   const m = MISSIONS.find(x => x.id === id);

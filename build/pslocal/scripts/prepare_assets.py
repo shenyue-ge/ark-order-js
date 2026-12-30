@@ -290,7 +290,8 @@ def generate_relic_types_json(out_path):
         'const fs = require("fs");\n'
         'const rd = require("%s");\n'
         'const keys = Object.keys(rd.RELIC_CORE_TYPES);\n'
-        'if (keys.length < 170) { console.error("RELIC_CORE_TYPES too small:", keys.length); process.exit(1); }\n'
+        'const relicCnt = keys.filter(k => rd.RELIC_CORE_TYPES[k] && rd.RELIC_CORE_TYPES[k].kind === "relic").length;\n'
+        'if (keys.length < 189 || relicCnt < 165) { console.error("RELIC_CORE_TYPES incomplete:", keys.length, "relics:", relicCnt); process.exit(1); }\n'
         'fs.writeFileSync("%s", JSON.stringify(rd.RELIC_CORE_TYPES, null, 2));\n'
         'console.log("   relic types parsed: " + keys.length + " items");\n'
     ) % (

@@ -21,7 +21,7 @@ const R = require('../data/summon_rules');
 const HB = require('./handbook'); // isUnlocked：is_first/NEW 角标的唯一权威口径（图鉴未激活=NEW）
 
 const nowSec = () => Math.floor(Date.now() / 1000);
-const dayKey = () => new Date().toLocaleDateString('sv');
+const dayKey = () => L.localDayKey();
 
 // 卡池配置（生成数据镜像）；id → pool
 const poolOf = id => SD.POOLS.find(p => p.id === Number(id));

@@ -51,7 +51,7 @@ function st() {
   if (typeof s.doubleTimes !== 'number') s.doubleTimes = 0;
   if (typeof s.buyUsed !== 'number') s.buyUsed = 0;
   // 每日购买次数按服务器本地日期重置（与体力/曜日副本同口径）；**持有次数不重置**（买了就一直在）
-  const today = new Date().toLocaleDateString('sv');
+  const today = L.localDayKey();
   if (s.buyDay !== today) {
     s.buyDay = today;
     s.buyUsed = 0;

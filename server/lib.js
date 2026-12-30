@@ -950,6 +950,31 @@ function servantDisplayName(b) {
   return typeof b.name === 'string' ? b.name : '';
 }
 
+// ---- 零 ICU 依赖本地日期/周键（R79：消除 Android small-icu 下 toLocaleDateString('sv') 退化成 MM/DD/YYYY）----
+function localDayKey(d) {
+  const dt = d instanceof Date ? d : (d != null ? new Date(d) : new Date());
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const day = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+function localWeekKey(d) {
+  const src = d instanceof Date ? d : (d != null ? new Date(d) : new Date());
+  const t = new Date(src.getFullYear(), src.getMonth(), src.getDate());
+  t.setDate(t.getDate() - ((t.getDay() + 6) % 7)); // 周一起算，与 activity.js 一致
+  return localDayKey(t);
+}
+function normalizeLocalDateKey(s) {
+  if (typeof s !== 'string' || !s) return '';
+  const trimmed = s.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  let m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(trimmed); // Android small-icu en-US: M/D/YYYY
+  if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(trimmed); // YYYY/M/D
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  return s;
+}
+
 module.exports = { log, defaultFill, roleId, buildRoleData, sendRoleDetail,
   VALID_ITEM_TYPES, bagTypeOf, isRealGift, goodsStatusOf, goodsPGoods, pushGoodsUpdate, normSlots,
   DEFAULT_BAG_SIZE, defaultBagSizeOf, bagSizeOf, EQUIP_BAG_TYPES, BAG_FULL_ERROR_CODE, bagFullErrorCode, freeBagSlots,
@@ -963,4 +988,5 @@ module.exports = { log, defaultFill, roleId, buildRoleData, sendRoleDetail,
   equipOwnersOfGid, buildEquipOwnersIndex, grantGoods, relicFieldsOf, faithFieldsOf, helperOrderIds,
   powerRelicList, DEAD_BOX_SUBSTITUTE, substituteBoxTypeId,
   stripGoodsFromServants,
-  SETTING_KEY_SELF, SERVER_SETTING_DEFAULTS, settingValOf, showSelfNickname, servantDisplayName };
+  SETTING_KEY_SELF, SERVER_SETTING_DEFAULTS, settingValOf, showSelfNickname, servantDisplayName,
+  localDayKey, localWeekKey, normalizeLocalDateKey };

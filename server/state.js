@@ -1358,6 +1358,36 @@ function loadState() {
       log(`[state] 自愈敌方伪誓灵：删除 ${before - S.servants.length} 只（type=${bad.map(b => b.type).join('/')}，id=${ids.join('/')}），清 ${refs} 处编队/塔/方舟/看板娘/协会引用`);
     }
   }
+  // R79 Android small-icu 旧档日期/周键无损归一化（如 "12/28/2026" → "2026-12-28"）：
+  // 防止 Android 玩家周中升级 APK 后，towerState.weekKey 等 11 个日期键因格式由 M/D/YYYY 切为 YYYY-MM-DD
+  // 而被误判跨周/跨天清零（Windows 全 ICU 档本就是 YYYY-MM-DD，恒等 no-op，不改种子）。
+  {
+    const { normalizeLocalDateKey } = require('./lib');
+    let normDates = 0;
+    const normField = (obj, key) => {
+      if (!obj || typeof obj !== 'object' || typeof obj[key] !== 'string' || !obj[key]) return;
+      const next = normalizeLocalDateKey(obj[key]);
+      if (next !== obj[key]) { obj[key] = next; normDates++; }
+    };
+    normField(S.towerState, 'weekKey');
+    normField(S.dareState, 'weekKey');
+    normField(S.familyState, 'signDay');
+    normField(S.familyState, 'bossDay');
+    normField(S.familyState, 'contDay');
+    normField(S.familyState, 'shopWeekKey');
+    normField(S.dailyCopyState, 'day');
+    normField(S.storyState, 'buyDay');
+    normField(S.vitState, 'buyDay');
+    normField(S.summonState, 'day');
+    normField(S.feelingState, 'day');
+    normField(S.collabState, 'day');
+    if (S.collabState && S.collabState.plan) normField(S.collabState.plan, 'dailyDay');
+    normField(S.dormState, 'shelfDay');
+    if (normDates > 0) {
+      dirtySave = true;
+      log(`[state] R79 日期键归一化：已将 ${normDates} 处旧格式日期/周键无损转为 YYYY-MM-DD`);
+    }
+  }
   if (dirtySave) {
     saveState();
     log('[state] 脏数据清洗完毕，已自动落盘');

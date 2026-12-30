@@ -28,7 +28,7 @@ const CHANGE_ID_SATISFACTION = 11;
 const CHANGE_ID_PLEDGE = 10;
 const CHANGE_ID_PLEDGE_TIME = 12;
 
-const dayKey = () => new Date().toLocaleDateString('sv'); // YYYY-MM-DD（本地时区，与体力/曜日同口径）
+const dayKey = () => L.localDayKey(); // YYYY-MM-DD（本地时区，零 ICU 依赖）
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 function st() {

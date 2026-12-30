@@ -15,7 +15,7 @@ const GD = require('../data/guide_data');
 const BD = require('../data/relic_box_data');
 
 const now = () => Math.floor(Date.now() / 1000);
-const dayKey = () => new Date().toLocaleDateString('sv');
+const dayKey = () => L.localDayKey();
 const vs = () => S.vitState;
 
 // ---- 体力读写与下发 ----

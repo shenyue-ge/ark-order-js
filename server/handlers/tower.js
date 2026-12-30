@@ -37,12 +37,7 @@ const ERR = {
   TIMES: 262014,         // 次数不足
 };
 const nowSec = () => Math.floor(Date.now() / 1000);
-const weekKey = () => {
-  const d = new Date();
-  const day = (d.getDay() + 6) % 7; // 周一=0
-  d.setDate(d.getDate() - day);
-  return d.toLocaleDateString('sv');
-};
+const weekKey = () => L.localWeekKey(); // 本周一日期 YYYY-MM-DD（零 ICU 依赖）
 
 function st() {
   if (!S.towerState) S.towerState = {};

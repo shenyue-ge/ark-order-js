@@ -54,7 +54,7 @@ function st() {
       move_path: [],
     };
   }
-  const today = new Date().toLocaleDateString('sv');
+  const today = L.localDayKey();
   if (s.day !== today) {
     s.day = today;
     s.bili.fights = 0;

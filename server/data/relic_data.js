@@ -11,7 +11,11 @@ const path = require('path');
 const RELIC_CORE_TYPES = (() => {
   const map = {};
   try {
-    const txt = fs.readFileSync(path.join(__dirname, '..', '..', 'tools', 'lua_src', 'CfgItems.lua'), 'utf8');
+    // R66：优先读真机口径 vit_new/CfgItems.lua（165 圣器 + 24 核心 = 189 条，补齐 12 件联动 Lv4 圣器），
+    // 缺文件时回退旧 tools/lua_src/CfgItems.lua；保留本函数起止锚点兼容 prepare_assets.py 变换 9。
+    const pNew = path.join(__dirname, '..', '..', 'tools', 'bc_cmp', 'vit_new', 'CfgItems.lua');
+    const pOld = path.join(__dirname, '..', '..', 'tools', 'lua_src', 'CfgItems.lua');
+    const txt = fs.readFileSync(fs.existsSync(pNew) ? pNew : pOld, 'utf8');
     const re = /\[(\d+)\]\s*=\s*\{([\s\S]*?)\n\s*\}/g;
     let m;
     while ((m = re.exec(txt))) {

@@ -25,28 +25,35 @@
 const RD = require('./relic_data');
 const GD = require('./guide_data');
 
-// ---- 圣器池：按 Lv 分组（1=Lv1 … 4=原初）----
+// 神系（typeId 第 7-8 位：10 阿斯加德 11 幻想 12 阿瓦隆 13 高天原 14 奥林匹斯 15 九霄 16 赫里奥波里斯 18 婆罗多；17 联动专属）
+const godOf = typeId => Math.floor(Number(typeId) / 1000000) % 100;
+
+// ---- 圣器池：按 Lv 分组（1=Lv1 … 4=原初），排除联动专属神系 god===17（R66：防止联动圣器污染 21003000 / 21007999 / 填充箱）----
 const RELIC_BY_LV = { 1: [], 2: [], 3: [], 4: [] };
 for (const [idStr, info] of Object.entries(RD.RELIC_CORE_TYPES)) {
   if (!info || info.kind !== 'relic') continue;
+  const id = Number(idStr);
+  if (godOf(id) === 17) continue;
   const lv = Math.min(4, Math.max(1, (Number(info.color) || 2) - 1));
-  RELIC_BY_LV[lv].push(Number(idStr));
+  RELIC_BY_LV[lv].push(id);
 }
 for (const k of Object.keys(RELIC_BY_LV)) RELIC_BY_LV[k].sort((a, b) => a - b);
 
-// 神系（typeId 第 7-8 位：10 阿斯加德 11 幻想 12 阿瓦隆 13 高天原 14 奥林匹斯 15 九霄 16 赫里奥波里斯 18 婆罗多）
-const godOf = typeId => Math.floor(Number(typeId) / 1000000) % 100;
-
-// 原初级圣器遗物箱 → 神系；以及官方 CfgItems.data 里指定的「小概率原初圣器」
+// 原初级圣器遗物箱 → 神系
 const GOD_BOXES = {
   21007001: 10, 21007002: 11, 21007003: 12, 21007004: 13,
   21007005: 14, 21007006: 15, 21007007: 16, 21007008: 18,
 };
-// 值取自 CfgItems.lua 各箱 data 的第一项（= 该神系原初圣器）
-const GOD_PRIZE = {
-  21007001: 10000004, 21007002: 11000004, 21007003: 12000004, 21007004: 13000004,
-  21007005: 14000004, 21007006: 15000004, 21007007: 16003004, 21007008: 18000004,
-};
+// R66：八神系原初圣器全量金池（由 RELIC_BY_LV[4] 按神系自动聚合，共 41 件：3/6/5/6/5/5/6/5，
+// 修复此前 GOD_PRIZE 误取 CfgItems.data 首项导致每箱仅出 1 种金色圣器的问题）
+const GOD_PRIZE_POOL = {};
+for (const [boxStr, god] of Object.entries(GOD_BOXES)) {
+  GOD_PRIZE_POOL[Number(boxStr)] = RELIC_BY_LV[4].filter(id => godOf(id) === god);
+}
+// 兼容只读别名（指向各池首件，供历史调试脚本读取；正式开箱与新测试一律用 GOD_PRIZE_POOL）
+const GOD_PRIZE = Object.fromEntries(
+  Object.entries(GOD_PRIZE_POOL).map(([k, arr]) => [Number(k), arr[0] || 0])
+);
 const GOD_PRIZE_RATE = 20; // 小概率原初圣器：20%（剩下的 80% 给同神系 Lv.3）
 
 // ===================== 第二批：信仰箱 / 神迹箱 / 神秘箱子 / 填充箱 =====================
@@ -302,7 +309,8 @@ for (const [idStr, lv] of Object.entries(FILL_BOXES)) {
   BOXES[Number(idStr)] = { kind: 'fill', lv };
 }
 for (const idStr of Object.keys(GOD_BOXES)) {
-  BOXES[Number(idStr)] = { kind: 'god', god: GOD_BOXES[idStr], prize: GOD_PRIZE[idStr] };
+  const bid = Number(idStr);
+  BOXES[bid] = { kind: 'god', god: GOD_BOXES[idStr], prizePool: GOD_PRIZE_POOL[bid] || [], prize: GOD_PRIZE[bid] };
 }
 
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -343,7 +351,8 @@ function rollBox(typeId) {
   }
   if (def.kind === 'god') {
     const origin = Math.random() * 100 < GOD_PRIZE_RATE;
-    if (origin && def.prize) return { typeId: def.prize, level: 0, lv: 4 };
+    const prizePool = Array.isArray(def.prizePool) ? def.prizePool : [];
+    if (origin && prizePool.length) return { typeId: pick(prizePool), level: 0, lv: 4 };
     const pool = RELIC_BY_LV[3].filter(id => godOf(id) === def.god);
     return { typeId: pick(pool.length ? pool : RELIC_BY_LV[3]), level: 0, lv: 3 };
   }
@@ -468,7 +477,7 @@ const nameOf = typeId => {
 const isBox = typeId => !!BOXES[Number(typeId)];
 
 module.exports = {
-  BOXES, RELIC_BY_LV, GOD_BOXES, GOD_PRIZE, GOD_PRIZE_RATE,
+  BOXES, RELIC_BY_LV, GOD_BOXES, GOD_PRIZE, GOD_PRIZE_POOL, GOD_PRIZE_RATE,
   FAITH_PROPS, MIRACLE_BOXES, MIRACLE_SERVANT_RATE, MYSTERY_BOXES, MYSTERY_SERVANT_RATE, FILL_BOXES,
   SHINING_CRYSTALS, RANDOM_SKIN_BOXES,
   SERVANT_OF_ITEM, itemOfServant, faithTypeId, faithNameOf,

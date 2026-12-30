@@ -40,7 +40,7 @@ function st() {
   if (!s.times) s.times = {};
   if (!Array.isArray(s.cleared)) s.cleared = [];
   // 跨天重置：次数按服务器本地日期（与体力/任务重置同口径）
-  const today = new Date().toLocaleDateString('sv');  // YYYY-MM-DD（本地时区）
+  const today = L.localDayKey();  // YYYY-MM-DD（本地时区，零 ICU 依赖）
   if (s.day !== today) {
     s.day = today;
     s.times = {};

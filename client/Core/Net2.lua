@@ -226,6 +226,8 @@ function checkOnSendProto()
 	psInstallElementCrystalBoxPatch()
 	psInstallReconnectShowMainPatch()
 	psInstallElementAutoMaskPatch()
+	psInstallDailyCopyTimesPatch()
+	psInstallDoubleMaxTimesPatch()
 
 	if curStatus ~= STATE_CONNECTED and canReconnect and alwaysTrue then
 		reconnState = reconnStateManual
@@ -2229,5 +2231,181 @@ function psInstallElementAutoMaskPatch()
 	if psElemAutoOnAutoWrapped and psElemAutoSelWrapped then
 		psElementAutoMaskInstalled = true
 		print("PS-ELEMENT-AUTO-MASK-INSTALLED")
+	end
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- PS-DAILY-COPY-TIMES（2026-12-30 R70）：曜日副本每日次数上限 2 → 30。
+--
+-- 真机 bc64 实证（CopyDropView.lua --asm）：
+--   · remainTimes：return 2 - RoleMgr.getDailyTimes(20000 + self.selectChapter)
+--     （驱动 onUpdateMainView 的 lblRemainTimes.text="今日剩余次数:"..self:remainTimes() 与 btnEnter.IsEnabled）
+--   · updateChapter：全开放日（周日）读取局部 last = CopyMgr.lastDropCopyId，以 2 - RoleMgr.getDailyTimes(20000+last) <= 0
+--     判定上次章节是否打满，否则保持 self.list.SelectIndex = last - 1
+--   · updateChapterTime：遍历 1..3 章寻找首个 2 - RoleMgr.getDailyTimes(20000+ch) > 0 的章切换 SelectIndex
+-- 服务端 daily_copy_data.js DAILY_TIMES_MAX=30，此处三函数同步改写为 30。
+-- ═══════════════════════════════════════════════════════════════════════════
+local psDailyCopyTimesInstalled = false
+local PS_DAILY_COPY_MAX = 30
+
+function psInstallDailyCopyTimesPatch()
+	if psDailyCopyTimesInstalled then
+		return
+	end
+
+	local CM = rawget(_G, "CopyModule")
+	local V = rawget(_G, "CopyDropView") or (type(CM) == "table" and rawget(CM, "CopyDropView") or nil)
+	if type(V) ~= "table"
+		or type(V.remainTimes) ~= "function"
+		or type(V.updateChapter) ~= "function"
+		or type(V.updateChapterTime) ~= "function" then
+		return
+	end
+
+	V.remainTimes = function(self)
+		local RM = rawget(_G, "RoleMgr")
+		local ch = (type(self) == "table" and tonumber(self.selectChapter)) or 0
+		local used = (type(RM) == "table" and type(RM.getDailyTimes) == "function")
+			and (tonumber(RM.getDailyTimes(20000 + ch)) or 0) or 0
+		local rem = PS_DAILY_COPY_MAX - used
+		return rem > 0 and rem or 0
+	end
+
+	V.updateChapter = function(self)
+		local Mgr = rawget(_G, "CopyMgr")
+		local RM = rawget(_G, "RoleMgr")
+		if type(Mgr) ~= "table" or type(Mgr.isDailyCopyChapterOpenAll) ~= "function" then
+			return
+		end
+		if not Mgr.isDailyCopyChapterOpenAll() then
+			return
+		end
+		local last = tonumber(Mgr.lastDropCopyId) or 0
+		if last > 0 then
+			local used = (type(RM) == "table" and type(RM.getDailyTimes) == "function")
+				and (tonumber(RM.getDailyTimes(20000 + last)) or 0) or 0
+			if PS_DAILY_COPY_MAX - used <= 0 then
+				Mgr.lastDropCopyId = 0
+				self:updateChapterTime()
+			elseif type(self) == "table" and self.list ~= nil then
+				self.list.SelectIndex = last - 1
+			end
+		else
+			self:updateChapterTime()
+		end
+	end
+
+	V.updateChapterTime = function(self)
+		local RM = rawget(_G, "RoleMgr")
+		for ch = 1, 3 do
+			local used = (type(RM) == "table" and type(RM.getDailyTimes) == "function")
+				and (tonumber(RM.getDailyTimes(20000 + ch)) or 0) or 0
+			if PS_DAILY_COPY_MAX - used > 0 then
+				if type(self) == "table" and self.list ~= nil then
+					self.list.SelectIndex = ch - 1
+				end
+				return
+			end
+		end
+		if type(self) == "table" and self.list ~= nil then
+			self.list.SelectIndex = 0
+		end
+	end
+
+	psDailyCopyTimesInstalled = true
+	print("PS-DAILY-COPY-TIMES installed max=" .. tostring(PS_DAILY_COPY_MAX))
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- PS-DOUBLE-MAX-TIMES（2026-12-30 R70）：主线双倍持有/每日购买上限 10 → 30。
+--
+-- 真机 bc64 实证：
+--   · ShopConfig.getDoubleMaxTimes() 读 CfgShop.double.maxTimes（10），CopyMainLineView/getOneCost/getAllCost 均消费它；
+--   · CopyDoubleBuyPanel.checkBuy（--asm PC 1–11）硬编码 KSHORT 3 10（CopyMgr.doubleUseTimes >= 10），不读 getDoubleMaxTimes()！
+-- 故拆两段独立守卫安装：① 改写 CfgShop.double.maxTimes=30、补齐 cost[1..30]=150 并包覆 ShopConfig.getDoubleMaxTimes 兜底；
+-- ② 替换 CopyDoubleBuyPanel.checkBuy 将硬编码 10 改为 ShopConfig.getDoubleMaxTimes()。
+-- 服务端 story_reward_data.js DOUBLE_MAX_TIMES=30，双端严格同值。
+-- ═══════════════════════════════════════════════════════════════════════════
+local psDoubleMaxTimesInstalled = false
+local psDoubleCfgPatched = false
+local psDoubleBuyPanelPatched = false
+local PS_DOUBLE_MAX = 30
+local PS_DOUBLE_UNIT_COST = 150
+
+function psInstallDoubleMaxTimesPatch()
+	if psDoubleMaxTimesInstalled then
+		return
+	end
+
+	if not psDoubleCfgPatched then
+		local SC = rawget(_G, "ShopConfig")
+		if type(SC) == "table" and type(SC.getDoubleMaxTimes) == "function" then
+			if type(SC.rootTab) == "function" then
+				local ok, root = pcall(SC.rootTab)
+				if ok and type(root) == "table" and type(root.double) == "table" then
+					root.double.maxTimes = PS_DOUBLE_MAX
+					if type(root.double.cost) == "table" then
+						for i = 1, PS_DOUBLE_MAX do
+							if root.double.cost[i] == nil then
+								root.double.cost[i] = PS_DOUBLE_UNIT_COST
+							end
+						end
+					end
+				end
+			end
+			SC.getDoubleMaxTimes = function()
+				return PS_DOUBLE_MAX
+			end
+			psDoubleCfgPatched = true
+		end
+	end
+
+	if not psDoubleBuyPanelPatched then
+		local CM = rawget(_G, "CopyModule")
+		local P = rawget(_G, "CopyDoubleBuyPanel") or (type(CM) == "table" and rawget(CM, "CopyDoubleBuyPanel") or nil)
+		if type(P) == "table" and type(P.checkBuy) == "function" then
+			P.checkBuy = function(self, opType)
+				local Mgr = rawget(_G, "CopyMgr")
+				local TipsMod = rawget(_G, "Tips")
+				local GD = rawget(_G, "GlobalData")
+				local SC = rawget(_G, "ShopConfig")
+				local maxTimes = (type(SC) == "table" and type(SC.getDoubleMaxTimes) == "function")
+					and (tonumber(SC.getDoubleMaxTimes()) or PS_DOUBLE_MAX) or PS_DOUBLE_MAX
+				local useTimes = (type(Mgr) == "table" and tonumber(Mgr.doubleUseTimes)) or 0
+				if useTimes >= maxTimes then
+					if type(TipsMod) == "table" and type(TipsMod.addTips) == "function" then
+						TipsMod.addTips("双倍次数已达到上限，无法继续购买")
+					end
+					return false
+				end
+				local cost = 0
+				if opType == 0 then
+					cost = self:getAllCost()
+				else
+					cost = self:getOneCost()
+				end
+				local curVit = (type(GD) == "table" and tonumber(GD.vit)) or 0
+				if curVit < (tonumber(cost) or 0) then
+					if type(TipsMod) == "table" and type(TipsMod.addTips) == "function" then
+						TipsMod.addTips("体力不足")
+					end
+					return false
+				end
+				local buyTimes = (type(Mgr) == "table" and tonumber(Mgr.doubleBuyTimes)) or 0
+				if buyTimes <= 0 then
+					if type(TipsMod) == "table" and type(TipsMod.addTips) == "function" then
+						TipsMod.addTips("今日已达到上限购买次数，无法继续购买")
+					end
+					return false
+				end
+				return true
+			end
+			psDoubleBuyPanelPatched = true
+		end
+	end
+
+	if psDoubleCfgPatched and psDoubleBuyPanelPatched then
+		psDoubleMaxTimesInstalled = true
+		print("PS-DOUBLE-MAX-TIMES installed max=" .. tostring(PS_DOUBLE_MAX))
 	end
 end

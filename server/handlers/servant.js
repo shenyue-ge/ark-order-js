@@ -1714,7 +1714,12 @@ m_skin_live_state_tos(conn, obj) {
 // 编队：detail 客户端按单对象访问（updateFormationInfo 直接用 slot0.index 作 table key）
 // 按请求 index 回一个空编队；保存（m_role_servant_formation_tos）存内存并回显
 m_servant_formation_info_tos(conn, obj) {
-  const idx = obj.index == null ? 1 : obj.index;
+  const idx = obj.index == null ? 1 : Number(obj.index);
+  // R78①：无限领域专用虚拟编队 index=41（CopyConst.TEAM_INDEX_TOWER_START），延迟委托 tower.js，不污染 S.formations
+  if (idx === 41) {
+    conn.sendToc('m_servant_formation_info_toc', { detail: require('./tower').buildTowerFormation() });
+    return;
+  }
   conn.sendToc('m_servant_formation_info_toc', { detail: buildFormation(idx, S.formations[idx]) });
 },
 // 编队 briefs：客户端会遍历组内全部编队（getTeamId/getStateTip 对每支 getFormation(i):hasServant），
@@ -1921,6 +1926,8 @@ m_servant_formation_quit_tos(conn, obj) {
 },
 m_role_servant_formation_tos(conn, obj) {
   const idx = obj && obj.index != null ? Number(obj.index) : 1;
+  // R78①：无限领域布阵拖拽走塔独立 12 槽重排，不写 S.formations[41] 也不污染主线队伍与 team_ids
+  if (idx === 41) return require('./tower').handleTowerPlanFormation(conn, obj);
   const old = S.formations[idx] || {};
   const nf = normSlots(obj && Array.isArray(obj.field) ? obj.field : old.field);
   const nfSet = new Set(nf.filter(id => id > 0));
@@ -1969,7 +1976,9 @@ m_role_servant_formation_tos(conn, obj) {
 },
 // 布阵面板换阵型：客户端 toPos 提交新 positions（映射到新阵型的格子）+ lineup
 m_role_servant_position_tos(conn, obj) {
-  const idx = obj.index == null ? 1 : obj.index;
+  const idx = obj.index == null ? 1 : Number(obj.index);
+  // R78①：无限领域布阵换阵型持久化至 S.towerState，不写 S.formations[41]
+  if (idx === 41) return require('./tower').handleTowerPlanPosition(conn, obj);
   const f = S.formations[idx] || (S.formations[idx] = {});
   // 换阵型校验解锁：未解锁的阵型不接受（客户端 checkCanSelect 已拦，这里防脏数据/旧包）；
   // 被拒时连 positions 一起丢弃（客户端的站位是按被拒阵型映射的，保留会与生效阵型的启用格错位）。

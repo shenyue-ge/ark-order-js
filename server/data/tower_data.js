@@ -5,8 +5,12 @@
 //   - copy_id = 8000000 + 层数（TowerInfoVO.gotoFight；getCopyType=indexNum(id,7,10)=8=TYPE_TOWER）。
 // 敌方数值官方在服务端生成，客户端无表 → 等级/数量曲线按 wiki 数值锚定（见下），为设计值。
 'use strict';
+const fs = require('fs');
+const path = require('path');
 const FC = require('./fight_core');
 const ES = require('./enemy_skin');
+const ST = require('./servant_types');
+const SD = require('./skill_data');
 
 const VIT_COST = 10;          // 每周每关首次胜利扣体力
 const RECOVER_MAX = 3;        // 恢复次数存量上限
@@ -60,52 +64,70 @@ function crystalRewardOf(floor, rng) {
   return { id, num };
 }
 
-// 敌方阵容（设计值）：属性轮转 + 每 10 关 BOSS 层（全部同名精英+1 级）。
-//
-// ⚠️ 池子里每个 type 都必须是**真机 CfgServant 里存在的誓灵 type**：
-// `m_tower_barrier_detail_toc.monster` 下发的是 `{id:type, val:level}`，客户端
-// `TowerEnemyInfoVO.fillData` 立刻 `ServantConfig.getFieldByTypeId(type, "talent")`——
-// 不存在就 `printError("不存在的誓灵ID：X")` 返回 nil ⇒ `getTalentVO(nil)` 返回 nil ⇒
-// 下一行 `TalentVO:0: attempt to index a nil value`（`toc协议报错: m_tower_barrier_detail_toc`）。
-// 2026-11-05 真机实锤：原第 4 行写了 `1431012`（真机 CfgServant **没有**这个 type，
-// 连 CfgServantSkin 也没有；且它第 4 位=1 是水系，本来就与"土"那行注释矛盾），
-// 让 18/23/28/48/53/58… 共 74 层点"关卡信息"必崩。
-// 构建期闸门：`make.py ①i`（`node tools/audit_tower_enemy_types.js`）比对真机 CfgServant。
-// 替换项按「同 143 段 + 土系（第 4 位 4）+ N/R 稀有度（第 5 位 0/1）」选取。
-const ENEMY_POOL = [
-  1015007, 1421005, 1331003, 1042001, 1116008,          // 水/暗/火/水/土 混编
-  1331006, 1332013, 1432003, 1043006, 1242006,          // 火
-  1036010, 1136017, 1336015, 1436004, 1446036,          // 风/暗
-  1134010, 1434017, 1233011, 1331031, 1344028,          // 土（1434017 喀戎：原 1431012 不存在，2026-11-05 换）
-  1415020, 1316019, 1445027, 1341033, 1141034,          // 光
-  1126002, 1226002, 1426010, 1626006, 1126011,          // 暗
-];
-// 敌方站位（主线 map_fight 同款：右半场 x=2..3、y=-1..1；7 敌补第 4 列 [4,0]）。
-// 客户端按 brief_pos 符号分边（x>0=右），站位出界会渲染成"飘在场外"
-const ENEMY_TILES = {
-  1: [[2, 0]],
-  2: [[2, -1], [2, 1]],
-  3: [[2, -1], [2, 1], [3, 0]],
-  4: [[2, -1], [2, 1], [3, 0], [3, 1]],
-  5: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 1]],
-  6: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 0], [3, 1]],
-  7: [[2, -1], [2, 0], [2, 1], [3, -1], [3, 0], [3, 1], [4, 0]],
-};
-function makeWave(floor) {
-  const lv = enemyLevelOf(floor);
-  const count = enemyCountOf(floor);
-  const bossFloor = floor % 10 === 0;
-  const scale = 1 + DEBUFF_TIERS.filter(t => floor >= t).length * 0.15; // 病毒感染档：敌方数值 +15%/档
-  const tiles = ENEMY_TILES[count] || ENEMY_TILES[3];
+// R78③ 全量合法敌池（动态筛选 CfgServant 合法可获得非 ARTLESS 且各档皮肤合法的 327 只誓灵）：
+//   · 避免旧 30 只静态池 `(floor * 7 + i * 5) % 30` 导致的每 5 层重复问题；
+//   · 同一周（seedKey = weekKey）内通过确定性 PRNG 生成，预览/立绘/进战 100% 一致，跨周自动换新阵；
+//   · 静态门禁 ①i/①j 与无参单测 `makeWave(1..600)` 走默认 seedKey='default'，零改动继续绿灯；
+//   · 跨组注记：R78③ 将 weekKey 视作不透明字符串，F 组 R79 迁移 weekKey 格式不影响本模块逻辑。
+const TOWER_ENEMY_POOL = (() => {
+  let skinTypes = {};
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'skin_config.json'), 'utf8'));
+    skinTypes = j.types || {};
+  } catch (e) { skinTypes = {}; }
+  const skinValid = (t, lv) => {
+    const arr = skinTypes[String(t)];
+    if (!Array.isArray(arr) || !arr.length) return true; // 容错兜底：无皮肤表时不误清空池
+    const sid = ES.enemySkinOf(t, lv);
+    return arr.some(x => Number(x.skinID) === Number(sid));
+  };
+  return Object.keys(SD.SERVANT_PHYLE)
+    .map(Number)
+    .filter(t => ST.isObtainableServantType(t) && !ST.isArtlessServantType(t)
+      && skinValid(t, 1) && skinValid(t, 20) && skinValid(t, 40) && skinValid(t, 60))
+    .sort((a, b) => a - b);
+})();
+const ENEMY_POOL = TOWER_ENEMY_POOL; // 兼容导出别名
+
+// FNV-1a 32-bit 哈希 + Mulberry32 确定性伪随机（同种子同层 100% 可复现，跨端无平台差异）
+function makeRng(seedStr) {
+  let h = 2166136261 >>> 0;
+  const s = String(seedStr || 'default');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  let a = h >>> 0;
+  return function rng() {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeWave(floor, seedKey) {
+  const fl = Math.max(1, Math.floor(Number(floor) || 1));
+  const lv = enemyLevelOf(fl);
+  const count = enemyCountOf(fl);
+  const bossFloor = fl % 10 === 0;
+  const scale = 1 + DEBUFF_TIERS.filter(t => fl >= t).length * 0.15; // 病毒感染档：敌方数值 +15%/档
+  const key = (seedKey != null && String(seedKey) !== '') ? String(seedKey) : 'default';
+  const rng = makeRng(`tower-wave:${key}:${fl}`);
+  const pool = TOWER_ENEMY_POOL.slice();
+  const n = Math.min(count, pool.length);
+  // Fisher-Yates 部分洗牌：单层 3..7 只敌方互不重复
+  for (let i = 0; i < n; i++) {
+    const j = i + Math.floor(rng() * (pool.length - i));
+    const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+  }
   const wave = [];
-  for (let i = 0; i < count; i++) {
-    const type = ENEMY_POOL[(floor * 7 + i * 5) % ENEMY_POOL.length];
+  for (let i = 0; i < n; i++) {
     wave.push({
-      type,
+      type: pool[i],
       level: bossFloor ? lv + 1 : lv,
       scale,
       boss: bossFloor,
-      pos: tiles[i].slice(), // 敌方 x 正区（右半场）
     });
   }
   return wave;
@@ -120,11 +142,12 @@ function crystalPreviewOf(floor) {
   return { id: pool[floor % pool.length], num };
 }
 
-// 面板 BOSS 展示皮肤（monster 字段）：保留 6 个轮换展示 type，按当前层敌方等级升级进化皮
-const BOSS_SKINS = [133100301, 104200101, 143200301, 134601601, 114602301, 133100301];
-function bossSkinOf(floor) {
-  const raw = BOSS_SKINS[Math.floor(floor / 10) % BOSS_SKINS.length];
-  return ES.enemySkinOf(Math.floor(raw / 100), enemyLevelOf(floor));
+// 面板 BOSS 展示皮肤（monster 字段）：与 makeWave(floor, seedKey)[0] 同源（含 BOSS 层 lv+1 皮肤对齐）
+function bossSkinOf(floor, seedKey) {
+  const wave = makeWave(floor, seedKey);
+  const lead = wave && wave[0];
+  if (lead) return ES.enemySkinOf(lead.type, lead.level);
+  return ES.enemySkinOf(1331003, enemyLevelOf(floor));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -319,6 +342,7 @@ const isTowerCopy = copyId => copyId >= 8000001 && copyId < 9000000;
 
 module.exports = {
   VIT_COST, RECOVER_MAX, RECOVER_EVERY, AUTO_FIGHT_TIME, CRYSTAL_ITEM, MILESTONES, DEBUFF_TIERS,
+  TOWER_ENEMY_POOL, ENEMY_POOL, makeRng,
   enemyLevelOf, enemyCountOf, crystalRewardOf, makeWave, crystalPreviewOf, bossSkinOf,
   isTowerCopy, FC,
   // buff（每周词条）

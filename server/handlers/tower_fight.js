@@ -17,6 +17,7 @@ const ELD = require('../data/element_data');            // 元素精灵（与主
 const ES = require('../data/enemy_skin');               // 敌方按等级进化皮（只改外观，不动塔敌 star/属性）
 const { usingSkillsOf } = require('./servant');
 const SC = require('./skill_choice');                   // 作战策略（我方自动选技介入，FC.allyChoose）
+const { effectOfSlot, pickEnemyTiles } = require('../data/lineup_data');
 
 // ---- 元素精灵（Element Awakening，与 map_fight.js 同口径）----
 function elementStateOf(el) {
@@ -150,8 +151,9 @@ function mkUnit(o) {
     skin: o.skin || o.type * 100 + 1, side: o.side, pos: o.pos.slice(),
     servantName: (o.side === 0 && o.servant && typeof o.servant.name === 'string') ? o.servant.name : '',
     hp: attrs.hp, maxHp: attrs.hp, shield: 0, attrs,
-    // 信仰增伤/减伤（我方；敌方为 0）。与主线 mkAllyUnit 同口径，供结算折算
+    // 信仰/阵型增伤、减伤与回避（我方；敌方为 0）。与主线 mkAllyUnit 同口径，供结算折算（含护卫 teamMit / 单纵改 dodge）
     dmgMul: o.dmgMul || 0, selfMit: o.selfMit || 0,
+    teamMit: o.teamMit || 0, dodge: o.dodge || 0,
     critLv: o.critLv || 0,
     critMul: o.critMul || 0,
     critMit: o.critMit || 0,
@@ -217,17 +219,28 @@ function unitToc(u) {
   };
 }
 
-// 建立一场塔战。我方 = team.slots 1-6 主力 / 7-12 替补（HP 用冻结值起步）
+// 建立一场塔战（R78①）：我方严格按存活顺位取前 3 名首发 + 其余进 allyBench（最多 9 替补），
+// 首发按塔独立阵型 lineup/positions 落位并叠加槽位加成；敌方最多 3 名首发（右半场确定性 6 格无重叠）+ 其余进 enemyBench。
 function buildFight(fightId, floor) {
-  const t = S.towerState && S.towerState.team;
+  const TW = require('./tower');
+  const s = TW.st();
+  const t = s && s.team;
+  const { lineup, positions } = TW.towerLineupState(s);
   const allies = [], allyBench = [];
-  if (t) {
+  if (t && t.slots) {
     for (let slot = 1; slot <= 12; slot++) {
       const sid = Number(t.slots[slot]) || 0;
       if (!sid) continue;
       const b = S.servants.find(x => x.id === sid);
       if (!b) continue;
       const saved = t.savedHp && t.savedHp[sid];
+      // R78①：过滤前几层已阵亡（冻结 HP <= 0）的誓灵，不再拉进战场
+      if (saved && Number(saved.hp) <= 0) continue;
+      const isStarter = allies.length < 3;
+      const posSlot = isStarter ? (positions[allies.length] || 1) : 1;
+      const eff = isStarter
+        ? (effectOfSlot(lineup, posSlot) || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 })
+        : { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
       const extra = equipBonusOf(b, S.bagGoods);
       const fb = FD.faithAttrBonusOf(b, S.bagGoods, 0);
       for (const k of Object.keys(fb)) extra[k] = (extra[k] || 0) + fb[k];
@@ -235,9 +248,13 @@ function buildFight(fightId, floor) {
       const rb = relicBonusOf(b, S.bagGoods);
       const u = mkUnit({
         id: b.id, type: b.type, level: b.level, star: Number(b.star) || 2,
-        side: 0, pos: (ALLY_TILES[slot <= 6 ? slot : slot - 6] || ALLY_TILES[1]).slice(),
+        side: 0, pos: (ALLY_TILES[posSlot] || ALLY_TILES[1]).slice(),
         skin: Number(b.skin_id) || 0, // 真实当前皮肤（9 位尾数 1-4 = spine 星级形态；见 map_fight fightServantOf 注）
-        extra, dmgMul: fm.dmg + (rb.dmgMul || 0), selfMit: fm.mit,
+        extra,
+        dmgMul: fm.dmg + (rb.dmgMul || 0) + (eff.dmg || 0),
+        selfMit: fm.mit + (eff.selfMit || 0),
+        teamMit: eff.teamMit || 0,
+        dodge: eff.dodge || 0,
         critLv: rb.critLv || 0,
         critMul: rb.critMul || 0,
         critMit: rb.critMit || 0,
@@ -255,8 +272,12 @@ function buildFight(fightId, floor) {
         relicDeathGuard: rb.deathGuardPct || 0,
         openShieldPct: rb.openShieldPct || 0,
         usingIds: usingSkillsOf(b),
-         relicId: (() => { const g = S.bagGoods.find(x => Number(x.id) === Number(b.relic_gid)); return g ? Number(g.type_id) || 0 : 0; })(),
+        relicId: (() => { const g = S.bagGoods.find(x => Number(x.id) === Number(b.relic_gid)); return g ? Number(g.type_id) || 0 : 0; })(),
       });
+      if (isStarter) {
+        u.fieldPos = posSlot;
+        u.slotEff = eff;
+      }
       applyEnchant(u.attrs, S.bagGoods.find(g => Number(g.id) === Number(b.relic_gid)));
       if (rb.phyAtkMul) u.attrs.phy_atk = Math.round(u.attrs.phy_atk * (1 + rb.phyAtkMul));
       if (rb.magAtkMul) u.attrs.mag_atk = Math.round(u.attrs.mag_atk * (1 + rb.magAtkMul));
@@ -285,21 +306,27 @@ function buildFight(fightId, floor) {
           if (saved.skillsState && saved.skillsState[sk.id] != null) sk.pp = saved.skillsState[sk.id];
         }
       }
-      (slot <= 6 ? allies : allyBench).push(u);
+      (isStarter ? allies : allyBench).push(u);
     }
   }
+  const wk = s && s.weekKey ? s.weekKey : 'default';
+  const fullWave = T.makeWave(floor, wk);
+  const starterSpecs = fullWave.slice(0, 3);
+  const enemyBench = fullWave.slice(3);
+  const enemyTiles = pickEnemyTiles(starterSpecs, T.makeRng(`tower-tiles:${wk}:${floor}`));
   const enemies = [];
   let eid = ENEMY_INTERNAL_ID_BASE;
-  for (const e of T.makeWave(floor)) {
+  starterSpecs.forEach((e, i) => {
+    const tile = enemyTiles[i] || ENEMY_TILES[(i % 6) + 1];
     enemies.push(mkUnit({
-      id: eid++, type: e.type, level: e.level, star: e.boss ? 5 : 4,
+      id: eid++, type: e.type, level: e.level, scale: e.scale, star: e.boss ? 5 : 4,
       skin: ES.enemySkinOf(e.type, e.level),
-      side: 1, pos: (ENEMY_TILES[e.pos || 1] || ENEMY_TILES[1]).slice(),
+      side: 1, pos: tile.slice(),
       talent: e.talent || FC.talentOf(e.type) || 0,
     }));
-  }
+  });
   // ── 本周词条（塔 buff）：对全队生效一次（含替补，进场时就带上）──
-  const effectIds = require('./tower').activeEffects();
+  const effectIds = TW.activeEffects();
   const mods = T.modsOf(effectIds);
   for (const u of allies.concat(allyBench)) applyBuffMods(u, mods);
   // wire-id 分配（一百八十八 方案 A'）：我方=真实誓灵 id 不动、敌内部 id 已改 75 段；
@@ -307,6 +334,19 @@ function buildFight(fightId, floor) {
   const fBidAlloc = FC.newBidAllocator();
   allies.concat(allyBench).forEach(u => { u.bid = fBidAlloc.next(0); });
   enemies.forEach(u => { u.bid = fBidAlloc.next(1); });
+  // 场外待命展示 stand_list（首回合最多下发前 3 名备战席，对应 briefPos 4..6 防 OutServant 越界）
+  const standListInit = allyBench.slice(0, 3).map((u, i) => {
+    const b = S.servants.find(x => Number(x.id) === Number(u.id));
+    const stTile = ALLY_TILES[4 + i] || ALLY_TILES[4];
+    return {
+      id: Number(u.id),
+      type: u.type,
+      name: b ? L.servantDisplayName(b) : (u.servantName || ''),
+      skin_id: Number(u.skin) || (Number(u.type) * 100 + 1),
+      brief_pos: briefPosOf(stTile[0], stTile[1]),
+    };
+  });
+  const standIds = new Set(standListInit.map(x => Number(x.id)));
   // 战斗录制（回放用）：进场单位快照（buff 已生效后的状态，与手动开战 pushRound 的 enter_list 同形状）
   const record = { units: allies.concat(enemies).map(unitToc), rounds: [] };
   // 战果统计基线：进本关时的 HP/PP（战果页签血量条 = 开打前 vs 打完后）
@@ -316,12 +356,16 @@ function buildFight(fightId, floor) {
   }
   S.towerFight = {
     fightId, floor, copyId: 8000000 + floor, round: 0, over: 0,
-    allies, allyBench, enemies,
+    allies, allyBench, enemies, enemyBench,
+    enemyIdNext: eid,
     allAllies: allies.concat(allyBench),
+    allEnemies: enemies.slice(),
+    wireUnits: allies.concat(enemies),
+    standListInit, standIds, pendingStandRemovals: [],
     buffEffects: effectIds, mods, record,
     bidAlloc: fBidAlloc, // 替补增援续用同一分配器（同场绝不复用）
   };
-  log(`[tower] 开战第${floor}关 fight=${fightId} 我方 ${allies.length}(+${allyBench.length}替补) 敌方 ${enemies.length}（lv${enemies[0].level}${enemies[0].star === 5 ? ' BOSS' : ''}）`
+  log(`[tower] 开战第${floor}关 fight=${fightId} 我方 ${allies.length}(+${allyBench.length}替补) 敌方 ${enemies.length}(+${enemyBench.length}替补)（lv${enemies[0].level}${enemies[0].star === 5 ? ' BOSS' : ''}）`
     + `${effectIds.length ? `，词条生效 [${effectIds.join(' ')}]` : '，本周词条未激活'}`);
   return S.towerFight;
 }
@@ -371,7 +415,8 @@ function healEntry(unit, heal) {
 // 仍引用被移出的对象——按回合开始快照补齐映射（跟对象走，不跟数组走，同 dream:407）。
 function wireRound(f, fightList, enterList, roundEffects) {
   const wireMap = {};
-  f.allies.concat(f.allyBench || [], f.enemies).forEach(u => { if (u) wireMap[u.id] = bidOfUnit(u); });
+  (f.wireUnits || []).concat(f.allEnemies || [], f.allies, f.allyBench || [], f.enemies)
+    .forEach(u => { if (u) wireMap[u.id] = bidOfUnit(u); });
   const snap = fightList && fightList.wireById;
   if (snap) snap.forEach((u, id) => { if (u && wireMap[id] == null) wireMap[id] = bidOfUnit(u); });
   const toWire = n => (wireMap[n] != null ? wireMap[n] : n);
@@ -391,56 +436,132 @@ function wireRound(f, fightList, enterList, roundEffects) {
   return { wl, we, wEnters };
 }
 
-// 只录制不推包：自动战斗（tick）唯一的采集入口，保证 wire 形态与手动场次一致。
+function buildRoundFrameMeta(f, opts) {
+  if (f.weather && f.weather.start_weather > 0 && f.weather.weather_end_round > 0 && f.round > f.weather.weather_end_round) {
+    f.weather = { start_weather: 0, weather_end_round: 0 };
+  }
+  const roundStart = (opts && opts.forceRoundStart != null) ? opts.forceRoundStart : (f.round === 1 ? 1 : 0);
+  const oppNum = f.enemies.filter(e => e.hp > 0).length + (f.enemyBench ? f.enemyBench.length : 0);
+  const standList = roundStart === 1 ? (f.standListInit || []) : [];
+  const removeStandList = (opts && opts.skipRecord)
+    ? []
+    : (Array.isArray(f.pendingStandRemovals) ? f.pendingStandRemovals.splice(0, f.pendingStandRemovals.length) : []);
+  const weather = f.weather ? Object.assign({}, f.weather) : { start_weather: 0, weather_end_round: 0 };
+  const wakeTimes = elementWakeTimesOf(f);
+  return { roundStart, oppNum, standList, removeStandList, weather, wakeTimes };
+}
+
+// 只录制不推包：自动战斗（tick）唯一的采集入口，保证 wire 形态与手动场次全字段一致。
 function recordRound(f, fightList, enterList, roundEffects) {
   if (!f.record) return null;
   const r = wireRound(f, fightList, enterList, roundEffects);
-  f.record.rounds.push({ fight_list: r.wl, enter_list: r.wEnters });
+  const meta = buildRoundFrameMeta(f);
+  f.record.rounds.push({
+    fight_list: r.wl,
+    enter_list: r.wEnters,
+    effect_list: r.we,
+    weather: meta.weather,
+    stand_list: meta.standList,
+    remove_stand_list: meta.removeStandList,
+    opp_servant_num: meta.oppNum,
+    element_wake_times: meta.wakeTimes,
+  });
   return r;
 }
 
-function pushRound(conn, f, fightList, enterList, roundEffects) {
+function pushRound(conn, f, fightList, enterList, roundEffects, opts) {
   const { wl, we, wEnters } = wireRound(f, fightList, enterList, roundEffects);
-  if (f.record) f.record.rounds.push({ fight_list: wl, enter_list: wEnters });
-  const alive = f.enemies.filter(e => e.hp > 0).length;
-  const effects = we;
-  if (f.weather && f.weather.start_weather > 0 && f.weather.weather_end_round > 0 && f.round > f.weather.weather_end_round) {
-    f.weather = { start_weather: 0, weather_end_round: 0 };
+  const meta = buildRoundFrameMeta(f, opts);
+  if (f.record && !(opts && opts.skipRecord)) {
+    f.record.rounds.push({
+      fight_list: wl,
+      enter_list: wEnters,
+      effect_list: we,
+      weather: meta.weather,
+      stand_list: meta.standList,
+      remove_stand_list: meta.removeStandList,
+      opp_servant_num: meta.oppNum,
+      element_wake_times: meta.wakeTimes,
+    });
   }
   conn.sendToc('m_fight_servant_fight_toc', {
     fight_id: f.fightId,
     fight_type: 0,
     fight_round: f.round,
-    round_start: f.round === 1 ? 1 : 0,
+    round_start: meta.roundStart,
     fight_list: wl,
     enter_list: wEnters,
     summon_List: [],
-    stand_list: [],
-    remove_stand_list: [],
-    effect_list: effects,
-    opp_servant_num: alive,
+    stand_list: meta.standList,
+    remove_stand_list: meta.removeStandList,
+    effect_list: we,
+    opp_servant_num: meta.oppNum,
     update: [],
-    weather: f.weather || { start_weather: 0, weather_end_round: 0 },
+    weather: meta.weather,
     spec_type: '',
     spec_value: [],
     update_attr_list: [],
-    element_wake_times: elementWakeTimesOf(f),
+    element_wake_times: meta.wakeTimes,
     select_time: Math.floor(Date.now() / 1000) + 30,
   });
 }
 
-// 替补补位（同 dream）
-function reinforce(f) {
+// R78① 双边替补增援（我方 allyBench + 敌方 enemyBench）+ 单次合并入场天赋（顺序纪律：先 unitToc 后 settleBattleStartTalents）
+function reinforce(f, roundEffects) {
   const enters = [];
+  const enteredUnits = [];
+  // 1. 我方替补顶位（继承阵亡格坐标与阵型加成）
   for (let i = 0; i < f.allies.length; i++) {
     if (f.allies[i].hp > 0 || !f.allyBench.length) continue;
     const dead = f.allies[i];
     const sub = f.allyBench.shift();
     sub.pos = dead.pos.slice();
+    sub.fieldPos = dead.fieldPos;
+    sub.slotEff = dead.slotEff || { dmg: 0, selfMit: 0, teamMit: 0, dodge: 0 };
+    sub.dmgMul = (sub.dmgMul || 0) + (sub.slotEff.dmg || 0);
+    sub.selfMit = (sub.selfMit || 0) + (sub.slotEff.selfMit || 0);
+    sub.teamMit = (sub.teamMit || 0) + (sub.slotEff.teamMit || 0);
+    sub.dodge = (sub.dodge || 0) + (sub.slotEff.dodge || 0);
+    sub.enteringRound = f.round;
     f.allies[i] = sub;
     bidOfAlly(sub, f); // 上场才分配 wire id（与 buildFight 同一分配器，同场绝不复用）
+    if (Array.isArray(f.wireUnits)) f.wireUnits.push(dead, sub);
+    if (f.standIds && f.standIds.has(Number(sub.id))) {
+      f.standIds.delete(Number(sub.id));
+      if (!Array.isArray(f.pendingStandRemovals)) f.pendingStandRemovals = [];
+      f.pendingStandRemovals.push(Number(sub.id));
+    }
     enters.push(unitToc(sub));
-    log(`[tower] 替补上场：${sub.id} 接替阵亡的 ${dead.id}`);
+    enteredUnits.push(sub);
+    log(`[tower] 我方替补上场：${sub.id} 接替阵亡的 ${dead.id}（slot=${sub.fieldPos || '-'}）`);
+  }
+  // 2. 敌方替补顶位（保留病毒 scale / BOSS star=5 / 进化皮 / 天赋）
+  if (Array.isArray(f.enemyBench) && f.enemyBench.length) {
+    for (let i = 0; i < f.enemies.length; i++) {
+      if (f.enemies[i].hp > 0 || !f.enemyBench.length) continue;
+      const dead = f.enemies[i];
+      const spec = f.enemyBench.shift();
+      const eid = f.enemyIdNext != null ? f.enemyIdNext++ : (ENEMY_INTERNAL_ID_BASE + (f.allEnemies ? f.allEnemies.length : 10));
+      const sub = mkUnit({
+        id: eid, type: spec.type, level: spec.level, scale: spec.scale, star: spec.boss ? 5 : 4,
+        skin: ES.enemySkinOf(spec.type, spec.level),
+        side: 1, pos: dead.pos.slice(),
+        talent: spec.talent || FC.talentOf(spec.type) || 0,
+      });
+      sub.bid = bidAllocOf(f).next(1);
+      sub.enteringRound = f.round;
+      f.enemies[i] = sub;
+      if (Array.isArray(f.allEnemies)) f.allEnemies.push(sub);
+      if (Array.isArray(f.wireUnits)) f.wireUnits.push(dead, sub);
+      enters.push(unitToc(sub));
+      enteredUnits.push(sub);
+      log(`[tower] 敌方替补上场：type=${sub.type}(lv${sub.level} scale=${spec.scale || 1} bid=${sub.bid}) 顶替 bid=${dead.bid}（余替补=${f.enemyBench.length}）`);
+    }
+  }
+  // 3. 合并触发新进场单位入场天赋（在 unitToc 之后，避免进场属性双吃）
+  if (enteredUnits.length) {
+    const bornFx = FC.settleBattleStartTalents(f.allies.concat(f.enemies), f);
+    if (bornFx.length && Array.isArray(roundEffects)) roundEffects.push(...bornFx);
   }
   return enters;
 }
@@ -466,10 +587,10 @@ function resolveRound(f, selMap, elementId) {
   const aliveFoes = side => units.filter(u => u.hp > 0 && u.side !== side);
   const aliveFriends = side => units.filter(u => u.hp > 0 && u.side === side);
 
-  // ── 词条 8「每回合自动恢复 X% 血量」：回合开始先结算，回血单独成 fight_list 条目 ──
+  // ── 词条 8「每回合自动恢复 X% 血量」：R78① 仅对在场存活我方结算，禁止给场外 allyBench 发 healEntry ──
   const regenPct = (f.mods && f.mods.regenPct) || 0;
   if (regenPct > 0) {
-    for (const a of f.allAllies) {
+    for (const a of f.allies) {
       if (a.hp <= 0 || a.hp >= a.maxHp) continue;
       const heal = Math.min(a.maxHp - a.hp, Math.ceil(a.maxHp * regenPct));
       if (heal <= 0) continue;
@@ -772,7 +893,7 @@ function onWin(conn, f, opts) {
         fight_id: f.fightId, copy_id: f.copyId, result: 1,
         mvp: mvp.id || 0, star: [], gold: 0, silver: 0, role_exp: 10 + Math.floor(f.floor / 5),
         servant_reward: [], item_reward: r.rewards, servant_exp: servantExp,
-        kill_num: f.enemies.length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
+        kill_num: (f.allEnemies || f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
       });
       conn.sendToc('m_fight_scene_result_toc', { fight_id: f.fightId, result: 1 });
       if (changes.length) L.pushServantChanges(conn, changes);
@@ -816,7 +937,7 @@ function onLose(conn, f, reason, opts) {
       fight_id: f.fightId, copy_id: f.copyId, result: 0,
       mvp: 0, star: [], gold: 0, silver: 0, role_exp: 0,
       servant_reward: [], item_reward: [], servant_exp: loseServantExp,
-      kill_num: (f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
+      kill_num: (f.allEnemies || f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
     });
     conn.sendToc('m_fight_scene_result_toc', { fight_id: f.fightId, result: 0 });
   }
@@ -828,8 +949,8 @@ function onLose(conn, f, reason, opts) {
 
 // 战斗是否已分胜负（checkEnd 与自动战斗循环共用）：'win' | 'lose' | null
 function outcomeOf(f) {
-  const foeDead = f.enemies.every(e => e.hp <= 0);
-  const allyDead = f.allies.every(a => a.hp <= 0) && !f.allyBench.length;
+  const foeDead = f.enemies.every(e => e.hp <= 0) && !(f.enemyBench && f.enemyBench.length);
+  const allyDead = f.allies.every(a => a.hp <= 0) && !(f.allyBench && f.allyBench.length);
   if (foeDead && !allyDead) return 'win';
   if (allyDead) return 'lose';
   return null;
@@ -884,16 +1005,22 @@ function finishRecord(f) {
     fight_id: f.fightId, copy_id: f.copyId, result: 1,
     mvp: mvp.id || 0, star: [], gold: 0, silver: 0, role_exp: 0,
     servant_reward: [], item_reward: [], servant_exp: recServantExp,
-    kill_num: (f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
+    kill_num: (f.allEnemies || f.enemies || []).length, mvp_stats: [], score: 0, add_score: 0, replace_list: [],
   };
   S.towerRecords[recId] = {
     id: recId, fightId: f.fightId, copyId: f.copyId, floor: f.floor,
     ts: Math.floor(Date.now() / 1000),
     units: rec.units,
-    // 第 1 回合的进场单位已由 units 提供，rounds 里只留真正的增援
+    // 第 1 回合的进场单位已由 units 提供，rounds 里只留真正的增援，同时完整透传回放字段
     rounds: rec.rounds.map((r, i) => ({
       fight_list: r.fight_list || [],
       enter_list: i === 0 ? (r.enter_list || []).filter(u => !unitIds.has(u.id)) : (r.enter_list || []),
+      effect_list: r.effect_list || [],
+      weather: r.weather || { start_weather: 0, weather_end_round: 0 },
+      stand_list: r.stand_list || [],
+      remove_stand_list: r.remove_stand_list || [],
+      opp_servant_num: Number(r.opp_servant_num) || 0,
+      element_wake_times: Number(r.element_wake_times) || 0,
     })),
     results,
     resultToc,
@@ -912,7 +1039,7 @@ function finishRecord(f) {
 }
 
 function checkEnd(conn, f) {
-  const foeDead = f.enemies.every(e => e.hp <= 0);
+  const foeDead = f.enemies.every(e => e.hp <= 0) && !(f.enemyBench && f.enemyBench.length);
   const o = outcomeOf(f);
   if (o === 'win') { f.over = 2; onWin(conn, f); return true; }
   if (o === 'lose') { f.over = 1; onLose(conn, f, foeDead ? '同归于尽' : '我方全灭'); return true; }

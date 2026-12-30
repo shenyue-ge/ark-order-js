@@ -26,9 +26,10 @@ const T = require('../data/tower_data');
 const ES = require('../data/enemy_skin');
 const MF = require('./map_fight');
 const FC = T.FC;
-const { buildFormation } = require('./servant');
+const { normPositions } = require('../data/lineup_data');
 
 const FUNC_ID_TOWER = 8;      // GuideConst.FUNC_ID_TOWER
+const TOWER_TEAM_INDEX = 41;  // CopyConst.TEAM_INDEX_TOWER_START（塔独立虚拟编队号，不污染主线 1~4 队）
 const ERR = {
   COND: 455001,          // 条件不足（通用兜底）
   LEVEL: 19,             // 等级不足
@@ -158,6 +159,184 @@ function storeAdd(s, typeId, num) {
 // 编队：{slots: {1..12: servantId}, savedHp: {servantId: {hp, skillsState}}, fromBarrier}
 function teamOf() { return st().team; }
 
+// R78①：按 slots 1..12 顺序返回当前仍存活（冻结 HP > 0）的誓灵实例 id 列表
+function towerAliveOrder(s) {
+  const state = s || st();
+  const t = state && state.team;
+  if (!t || !t.slots) return [];
+  const out = [];
+  const seen = new Set();
+  for (let slot = 1; slot <= 12; slot++) {
+    const sid = Number(t.slots[slot]) || 0;
+    if (!sid || seen.has(sid)) continue;
+    const b = S.servants.find(x => Number(x.id) === sid);
+    if (!b) continue;
+    const saved = t.savedHp && t.savedHp[sid];
+    if (saved && Number(saved.hp) <= 0) continue;
+    seen.add(sid);
+    out.push(sid);
+  }
+  return out;
+}
+
+// R78①：塔独立阵型与站位（持久化在 S.towerState.lineup / positions，绝不读写 S.formations[1..4]）
+function towerLineupState(s) {
+  const state = s || st();
+  const SV = require('./servant');
+  const unlocked = SV.unlockedLineups();
+  const rawLineup = Number(state.lineup) || 1;
+  const lineup = unlocked.includes(rawLineup) ? rawLineup : 1;
+  const positions = normPositions(state.positions, lineup);
+  return { lineup, positions };
+}
+
+// R78①：构建官方塔专用虚拟编队 p_formation（index = 41 = CopyConst.TEAM_INDEX_TOWER_START）
+// 1..6 主队映射 = 3 首发(field) + 3 备战(bench)，并携带真实冻结残血/PP，供 CopyPlanPanel 渲染与 isAllDie 判定。
+function buildTowerFormation() {
+  const s = st();
+  const t = teamOf();
+  const SV = require('./servant');
+  const { equipBonusOf } = require('../data/relic_data');
+  const FD = require('../data/faith_data');
+  const { lineup, positions } = towerLineupState(s);
+  const alive = towerAliveOrder(s);
+  const field = [alive[0] || 0, alive[1] || 0, alive[2] || 0];
+  const bench = [alive[3] || 0, alive[4] || 0, alive[5] || 0];
+  const mkTeamServant = (sid, isField) => {
+    const ts = SV.teamServantOf(sid, isField, 0);
+    if (!ts) return null;
+    const b = S.servants.find(x => Number(x.id) === Number(sid));
+    if (b) {
+      const extra = equipBonusOf(b, S.bagGoods);
+      const fb = FD.faithAttrBonusOf(b, S.bagGoods, 0);
+      for (const k of Object.keys(fb)) extra[k] = (extra[k] || 0) + fb[k];
+      const attrs = CH.normalAttrsOf(b, extra);
+      const saved = t && t.savedHp && t.savedHp[sid];
+      const curHp = saved ? Math.max(0, Math.min(Number(saved.hp), attrs.hp)) : attrs.hp;
+      ts.attr = Object.assign({}, ts.attr, {
+        hp: curHp, max_hp: attrs.hp,
+        phy_atk: attrs.phy_atk, mag_atk: attrs.mag_atk,
+        phy_def: attrs.phy_def, mag_def: attrs.mag_def,
+      });
+      if (saved && saved.skillsState && Array.isArray(ts.fight_skill)) {
+        ts.fight_skill = ts.fight_skill.map(sk => {
+          const rem = saved.skillsState[sk.skill_id];
+          return rem != null ? Object.assign({}, sk, { power_point: Math.max(0, Number(rem)) }) : sk;
+        });
+      }
+    }
+    return ts;
+  };
+  const servants = field.filter(id => id > 0).map(id => mkTeamServant(id, 1))
+    .concat(bench.filter(id => id > 0).map(id => mkTeamServant(id, 0)))
+    .filter(Boolean);
+  return Object.assign(L.defaultFill('p_formation'), {
+    index: TOWER_TEAM_INDEX,
+    name: '无限领域',
+    field,
+    bench,
+    positions,
+    lineup,
+    servants,
+    status: 0,
+    fight_field: field,
+    fight_bench: bench,
+  });
+}
+
+// R78①：塔布阵换阵型 / 拖拽调位（m_role_servant_position_tos index=41 委托入口）
+function handleTowerPlanPosition(conn, obj) {
+  const s = st();
+  const SV = require('./servant');
+  const unlocked = SV.unlockedLineups();
+  const wantLineup = Number(obj && obj.lineup) || 0;
+  const cur = Number(s.lineup) || 1;
+  const lineup = (wantLineup > 0 && unlocked.includes(wantLineup))
+    ? wantLineup
+    : (unlocked.includes(cur) ? cur : 1);
+  const acceptReqPos = (wantLineup === 0 || wantLineup === lineup);
+  const rawPos = acceptReqPos
+    ? ((obj && Array.isArray(obj.brief_pos_list)) ? obj.brief_pos_list.map(Number).filter(n => n >= 1 && n <= 6) : [])
+    : [];
+  s.lineup = lineup;
+  s.positions = normPositions(acceptReqPos && rawPos.length ? rawPos : s.positions, lineup);
+  saveState();
+  log(`[tower] 布阵换阵型 index=${TOWER_TEAM_INDEX} lineup=${s.lineup} positions=[${s.positions}]`);
+  conn.sendToc('m_role_servant_position_toc', {
+    index: TOWER_TEAM_INDEX,
+    brief_pos_list: s.positions,
+    lineup: s.lineup,
+  });
+}
+
+// R78①：塔布阵拖拽重排（m_role_servant_formation_tos index=41 委托入口）
+// 白名单校验：只允许当前塔队内未阵亡成员参与重排；无损保留已阵亡成员原槽位/savedHp 与第 7..12 位存活后备。
+function handleTowerPlanFormation(conn, obj) {
+  const s = st();
+  const t = teamOf();
+  const SV = require('./servant');
+  const unlocked = SV.unlockedLineups();
+  const wantLineup = Number(obj && obj.lineup) || 0;
+  const curLineup = Number(s.lineup) || 1;
+  const nextLineup = (wantLineup > 0 && unlocked.includes(wantLineup))
+    ? wantLineup
+    : (unlocked.includes(curLineup) ? curLineup : 1);
+  const rawPos = (obj && Array.isArray(obj.positions))
+    ? obj.positions.map(Number).filter(n => n >= 1 && n <= 6)
+    : [];
+  s.lineup = nextLineup;
+  s.positions = normPositions(rawPos.length ? rawPos : s.positions, nextLineup);
+
+  if (t && t.slots) {
+    const oldAlive = towerAliveOrder(s);
+    const aliveSet = new Set(oldAlive);
+    // 1. 按原槽号 1..12 提取所有存活槽号（已阵亡成员原槽不动，绝不覆盖也不丢 savedHp）
+    const aliveSlots = [];
+    const seenAliveSlotSid = new Set();
+    for (let slot = 1; slot <= 12; slot++) {
+      const sid = Number(t.slots[slot]) || 0;
+      if (!sid || !aliveSet.has(sid) || seenAliveSlotSid.has(sid)) continue;
+      seenAliveSlotSid.add(sid);
+      aliveSlots.push(slot);
+    }
+    // 2. 校验客户端提交的 field + bench（仅接受白名单内的存活成员，去重）
+    const reqList = [].concat(
+      Array.isArray(obj && obj.field) ? obj.field : [],
+      Array.isArray(obj && obj.bench) ? obj.bench : []
+    ).map(Number);
+    const submittedValid = [];
+    const submittedSet = new Set();
+    for (const sid of reqList) {
+      if (sid > 0 && aliveSet.has(sid) && !submittedSet.has(sid)) {
+        submittedSet.add(sid);
+        submittedValid.push(sid);
+      }
+    }
+    if (submittedValid.length) {
+      const newAlive = submittedValid.concat(oldAlive.filter(id => !submittedSet.has(id)));
+      for (let i = 0; i < aliveSlots.length && i < newAlive.length; i++) {
+        t.slots[aliveSlots[i]] = newAlive[i];
+      }
+    }
+  }
+  saveState();
+  const detail = buildTowerFormation();
+  log(`[tower] 布阵拖拽重排 index=${TOWER_TEAM_INDEX} field=[${detail.field}] bench=[${detail.bench}] lineup=${detail.lineup}`);
+  conn.sendToc('m_role_servant_formation_toc', { detail });
+}
+
+// R78②：底部 5 档里程碑宝箱（50/150/250/350/500）恒定全量下发（0=未达 / 1=可领 / 2=已领），
+// 确保跨周重置后客户端旧 rewardState=2 被立即洗回 0，且达成后立即可领。
+function milestoneRewardsOf(s) {
+  const state = s || st();
+  const wm = Number(state.weekMax) || 0;
+  const claimed = Array.isArray(state.milestones) ? state.milestones : [];
+  return T.MILESTONES.map(m => ({
+    id: m.barrier,
+    val: claimed.includes(m.barrier) ? 2 : (wm >= m.barrier ? 1 : 0),
+  }));
+}
+
 function pushInfo(conn, extra) {
   const s = st();
   const t = teamOf();
@@ -201,8 +380,8 @@ function pushInfo(conn, extra) {
     buff: buffArr,              // 固定 3 项（缺项会让客户端 TowerBuffVO 索引 nil 崩）
     recover_used: Number(s.recoverUsed) || 0,
     recover_max: T.RECOVER_MAX,
-    rewards: [],
-    monster: T.bossSkinOf(floor),
+    rewards: milestoneRewardsOf(s),
+    monster: T.bossSkinOf(floor, s.weekKey),
     rank: 1,
     rank_type: 1,
     op_type: extra && extra.op_type ? extra.op_type : 1,
@@ -249,11 +428,11 @@ function handleSelect(conn, obj) {
   pushInfo(conn, { op_type: 2 });
 }
 
-// ---- prepare：回双方阵容预览（field/bench p_servant_battle_brief 是**敌方**）
+// ---- prepare：回双方阵容预览（field/bench p_servant_battle_brief 是**敌方**；R78① 3 首发 + 替补）
 function handlePrepare(conn) {
   const s = st();
   const floor = Number(s.barrier) || 1;
-  const wave = T.makeWave(floor);
+  const wave = T.makeWave(floor, s.weekKey);
   const brief = e => ({
     id: 8000000 + floor,
     type: e.type,
@@ -263,10 +442,10 @@ function handlePrepare(conn) {
     skin_id: ES.enemySkinOf(e.type, e.level),
   });
   conn.sendToc('m_tower_prepare_toc', {
-    field: wave.slice(0, 6).map(brief),
-    bench: wave.slice(6).map(brief),
+    field: wave.slice(0, 3).map(brief),
+    bench: wave.slice(3).map(brief),
   });
-  log(`[tower] prepare 第${floor}关：敌 ${wave.length} 只（lv${wave[0].level}${wave[0].boss ? ' BOSS' : ''}）`);
+  log(`[tower] prepare 第${floor}关：敌 ${wave.length} 只（首发 ${Math.min(3, wave.length)} + 替补 ${Math.max(0, wave.length - 3)}，lv${wave[0].level}${wave[0].boss ? ' BOSS' : ''}）`);
 }
 
 // ---- 出战：m_tower_fight_tos → {fight_id} → 建塔战会话（引擎见 tower_fight.js）----
@@ -275,7 +454,11 @@ function handleFight(conn) {
   if (!isFuncOpen()) { conn.sendToc('m_common_error_toc', { code: ERR.COND }); return; }
   const floor = Number(s.barrier) || 1;
   const t = teamOf();
-  if (!t || !Object.keys(t.slots || {}).length) { conn.sendToc('m_common_error_toc', { code: ERR.COND }); return; }
+  if (!t || !Object.keys(t.slots || {}).length || !towerAliveOrder(s).length) {
+    conn.sendToc('m_common_error_toc', { code: ERR.COND });
+    log(`[tower] 出击被拒：编队为空或全员阵亡（barrier=${floor}）`);
+    return;
+  }
   // 本周已首胜的关卡不扣体力（官方规则 3）
   const firstWeekly = !s.claimed[floor];
   if (firstWeekly) {
@@ -299,21 +482,18 @@ function handleFight(conn) {
   log(`[tower] 出战第${floor}关（fight=${fightId}，${firstWeekly ? '本周首胜扣 10 体力' : '已首胜不扣'}）`);
 }
 
-// ---- m_copy_fight_prepare_tos：塔 copyID（800xxxx）回塔编队（TowerInfoVO.gotoFight 直发它）；
+// ---- m_copy_fight_prepare_tos：塔 copyID（800xxxx）回塔专用虚拟编队 index=41（CopyConst.TEAM_INDEX_TOWER_START）；
 // 非塔 copyID 回落 dare（→daily_copy 链）----
 function handlePrepareCopy(conn, obj) {
   const copyId = Number(obj && obj.copy_id) || 0;
   if (!T.isTowerCopy(copyId)) return require('./dare').handlers.m_copy_fight_prepare_tos(conn, obj);
-  const s = st();
-  const floor = Number(s.barrier) || 1;
-  const t = teamOf();
+  const form = buildTowerFormation();
   conn.sendToc('m_copy_fight_prepare_toc', {
     copy_id: copyId,
-    team: [buildFormation((S.towerState && S.towerState.lastTeam) || (S.mapState && S.mapState.lastId) || 1, S.formations[(S.towerState && S.towerState.lastTeam) || 1])],
-    last_id: (S.towerState && S.towerState.lastTeam) || 1,
+    team: [form],
+    last_id: TOWER_TEAM_INDEX,
   });
-  void t; void floor;
-  log(`[tower] prepare(copy_id) copy=${copyId} → 塔编队布阵面板`);
+  log(`[tower] prepare(copy_id) copy=${copyId} → 塔专用布阵 index=${TOWER_TEAM_INDEX}（首发 ${form.field.filter(Boolean).length} + 备战 ${form.bench.filter(Boolean).length}）`);
 }
 
 // ---- 会话拦截（客户端 start_tos/select_tos 直发；非塔会话回落 dream → map_fight）----
@@ -329,6 +509,14 @@ function handleStart(conn, obj) {
   // 二百八十八：切后台重连后旧 owner 连接已关闭 → 新连接接管（同 map_fight select/start 接管）
   if (f.ownerConn && f.ownerConn !== conn && !MF.fightOwnerStale(f)) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
   f.ownerConn = conn;
+  // R78① / D26 幂等护栏：同场重复收到 start_tos（断线重连/连点）不得重置 round、不得重跑入场天赋、不得重复录帧
+  if (f.started && f.startFrame) {
+    conn.sendToc('m_fight_servant_start_toc', { fight_id: f.fightId, side: 0, batch: 1, batch_num: 1 });
+    TF().pushRound(conn, f, [], f.startFrame.enters, f.startFrame.effects, { skipRecord: true, forceRoundStart: 1 });
+    log(`[tower] start 幂等重推首帧 fight=${f.fightId}（当前回合 ${f.round}，不重复录帧）`);
+    return;
+  }
+  f.started = 1;
   f.round = 1;
   f.over = 0;
   conn.sendToc('m_fight_servant_start_toc', { fight_id: f.fightId, side: 0, batch: 1, batch_num: 1 });
@@ -336,6 +524,7 @@ function handleStart(conn, obj) {
   // TRIGGER_TIME_BORN 播放点=开局第一时间）。**顺序纪律**：先建进场包（入场前状态），再结算入场。
   const towerEnters = f.allies.concat(f.enemies).map(TF().unitToc);
   const towerStartFx = FC.settleBattleStartTalents(f.allies.concat(f.enemies), f);
+  f.startFrame = { enters: towerEnters, effects: towerStartFx };
   TF().pushRound(conn, f, [], towerEnters, towerStartFx);
 }
 function handleFightSelect(conn2, obj) {
@@ -355,7 +544,7 @@ function handleFightSelect(conn2, obj) {
   }
   // select_list[].id 是客户端回传的战斗 id（bid）→ 反查回引擎内部 id（一百八十八 方案 A'）
   const selMap = {};
-  const allUnits = f.allies.concat(f.allyBench || [], f.enemies);
+  const allUnits = f.allies.concat(f.allyBench || [], f.enemies, f.allEnemies || []);
   ((obj && obj.select_list) || []).forEach(x => {
     if (!x || !x.id || !(Number(x.val) > 0)) return;
     const u = allUnits.find(u => u && ((u.bid != null ? u.bid : u.id) === Number(x.id) || u.id === Number(x.id)));
@@ -363,7 +552,7 @@ function handleFightSelect(conn2, obj) {
   });
   const elementId = Number(obj && obj.element_id) || 0;
   const fightList = TF().resolveRound(f, selMap, elementId);
-  const enters = TF().reinforce(f);
+  const enters = TF().reinforce(f, fightList.roundEffects);
   pushRoundLog(f, fightList);
   TF().pushRound(conn2, f, fightList, enters, fightList.roundEffects);
   TF().checkEnd(conn2, f);
@@ -432,11 +621,12 @@ function settleWin(conn, floor, fightSt, opts) {
   s.barrier = floor + 1;
   s.weekMax = Math.max(Number(s.weekMax) || 0, floor);
   s.historyMax = Math.max(Number(s.historyMax) || 0, floor);
-  // HP/PP 冻结写回（引擎单位的剩余状态）
+  // HP/PP 冻结写回（R78①：必须遍历 allAllies 覆盖已阵亡离场的首发与未出场替补，杜绝阵亡首发下一层复活）
   const t = teamOf();
   if (t) {
-    for (const u of fightSt.allies || []) {
-      t.savedHp[u.id] = { hp: u.hp, skillsState: Object.fromEntries(u.skills.map(sk => [sk.id, sk.pp])) };
+    for (const u of (fightSt.allAllies || fightSt.allies || [])) {
+      if (!u) continue;
+      t.savedHp[u.id] = { hp: Math.max(0, Math.round(u.hp)), skillsState: Object.fromEntries((u.skills || []).map(sk => [sk.id, sk.pp])) };
     }
   }
   saveState();
@@ -486,17 +676,31 @@ function handleBoxReward(conn, obj) {
     return;
   }
   const changed = [];
+  const popupItems = [];
   for (const [typeId, num] of m.rewards) {
-    if (typeId === 30000003) S.roleAsset.silver += num;
-    else if (L.grantScoreItem(conn, typeId, num)) { /* 道具形态积分落 role_scores，不入包 */ }
-    else changed.push(...L.grantGoods(typeId, num, conn));
+    if (typeId === 30000003) {
+      S.roleAsset.silver += num;
+      popupItems.push({ id: 0, type_id: 30000003, cur_num: num, bag_type: L.bagTypeOf(30000003) });
+    } else if (L.grantScoreItem(conn, typeId, num)) {
+      // 道具形态积分落 role_scores，不入包；进获得飘窗（D25）
+      popupItems.push({ id: 0, type_id: typeId, cur_num: num, bag_type: L.bagTypeOf(typeId) });
+    } else {
+      const got = L.grantGoods(typeId, num, conn);
+      changed.push(...got);
+      // 二百七十八：150 层 20000902 经 DEAD_BOX_SUBSTITUTE 替换为 20000905，飘窗须回显实际入包 type_id 与本次增量 num
+      const first = got && got[0];
+      const actualTypeId = Number((first && first.type_id) || (L.DEAD_BOX_SUBSTITUTE && L.DEAD_BOX_SUBSTITUTE[typeId]) || typeId);
+      popupItems.push({ id: Number(first && first.id) || 0, type_id: actualTypeId, cur_num: num, bag_type: L.bagTypeOf(actualTypeId) });
+    }
   }
   pushAssetChange(conn);
   if (changed.length) pushGoodsUpdate(conn, changed, 3);
+  if (popupItems.length) pushGoodsUpdate(conn, popupItems, 1); // R78②：m_tower_box_reward_toc 不弹飘窗，服务端补推 type=1 弹窗
   // 奖励处理完成后再写领取标记，避免异常中断时吞掉里程碑奖励。
   s.milestones.push(id);
   saveState();
   conn.sendToc('m_tower_box_reward_toc', { id });
+  pushInfo(conn);
   log(`[tower] 里程碑 ${id} 领取：${m.rewards.map(([i, n]) => `${i}x${n}`).join(' ')}`);
 }
 
@@ -615,11 +819,11 @@ function handleBarrierPage(conn) {
 }
 function handleBarrierDetail(conn, obj) {
   const barrierId = Number(obj && obj.barrier_id) || 0;
-  const wave = T.makeWave(barrierId);
+  const s = st();
+  const wave = T.makeWave(barrierId, s.weekKey);
   const preview = T.crystalPreviewOf(barrierId);
   // 战果页签 + 回放：取该层最近一场**胜利**的录像（floorRecords 只在 finishRecord 胜利时落）。
   // 旧进度（本次更新前通的关）没有录像 → result 空（客户端提示"本关还没挑战"）+ record_key=0
-  const s = st();
   const recId = Number((s.floorRecords || {})[barrierId]) || 0;
   const rec = recId ? (S.towerRecords || {})[recId] : null;
   conn.sendToc('m_tower_barrier_detail_toc', {
@@ -785,10 +989,10 @@ function autoFightTick(conn) {
 
   const floor = Number(s.barrier) || 1;
   const t = s.team;
-  if (!t || !Object.keys(t.slots || {}).length) {
+  if (!t || !Object.keys(t.slots || {}).length || !towerAliveOrder(s).length) {
     af.on = 0; saveState();
     pushAutoStatus(conn);
-    log(`[tower] 自动战斗停止：编队为空`);
+    log(`[tower] 自动战斗停止：编队为空或全员阵亡`);
     return;
   }
   const firstWeekly = !s.claimed[floor];
@@ -804,11 +1008,15 @@ function autoFightTick(conn) {
     VIT.addVit(conn, -T.VIT_COST);
   }
   const f = TF().buildFight(S.nextFightId++, floor);
-  let over = null;
+  // R78①：与手动开战 100% 同形——首回合先结算入场天赋并录第 0 帧部署帧（fight_list=[]），动作从 round=2 起
+  f.round = 1;
+  const autoStartFx = FC.settleBattleStartTalents(f.allies.concat(f.enemies), f);
+  TF().recordRound(f, [], [], autoStartFx);
+  let over = TF().outcomeOf(f);
   while (!over && f.round < 30) {
     f.round += 1;
     const fightList = TF().resolveRound(f, {});
-    const enters = TF().reinforce(f);
+    const enters = TF().reinforce(f, fightList.roundEffects);
     // ⚠️ 录制必须走 recordRound（内部 id → wire bid），不能裸 push：
     // rec.units 是 unitToc 的 bid 形态，若 fight_list 存内部 id（9000007x/7500000x），
     // 回放时客户端查不到单位 ⇒ CheckAct 每帧 nil 崩、动作不推进 = 「回放看不了会卡死」。
@@ -877,6 +1085,8 @@ function onLogin(conn) {
 
 module.exports = {
   st, isFuncOpen, pushInfo, settleWin,
+  TOWER_TEAM_INDEX, towerAliveOrder, towerLineupState, buildTowerFormation,
+  handleTowerPlanPosition, handleTowerPlanFormation, milestoneRewardsOf,
   teamMembers, buffToc, activeEffects, rollBuffs, autoFightTick,
   handlers: {
     m_tower_info_tos: conn => { st(); pushInfo(conn); },

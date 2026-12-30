@@ -17,6 +17,7 @@ const { S, saveState } = require('../state');
 const L = require('../lib');
 const { log, grantGoods, pushGoodsUpdate, pushAssetChange } = L;
 const D = require('../data/daily_copy_data');
+const V = require('../data/vit_data');
 const MF = require('./map_fight');
 
 // 官方错误码（CfgErrorCode）：曜日副本没有专属码段，借语义精确的通用码——
@@ -119,6 +120,15 @@ function settleRewards(conn, barrierId, rng) {
   const cfg = D.DAILY_BARRIERS[barrierId];
   if (!cfg) return { rewards: [], silver: 0 };
   const s = st();
+  // R71：曜日副本改为"进场校验挂账、胜利结算统一实扣"，撤退/战败不扣次数不扣体力且杜绝白刷结社贡献。
+  // 仅当本次会话经 m_copy_fight_tos 挂起且尚未扣费时扣减（保留直接单测 settleRewards 兼容性）。
+  let chargedVit = 0;
+  if (S.mapState && Number(S.mapState.barrierId) === Number(barrierId)
+      && S.mapState.dailyPendingCost != null && !S.mapState.dailyCharged) {
+    chargedVit = require('./vit').chargeVitSafe(conn, S.mapState.dailyPendingCost);
+    s.times[cfg.chapter] = usedTimes(cfg.chapter) + 1;
+    S.mapState.dailyCharged = 1;
+  }
   const drops = D.rollDrops(barrierId, rng);
   const changed = [];
   for (const d of drops) changed.push(...grantGoods(d.type, d.num, conn));
@@ -132,6 +142,7 @@ function settleRewards(conn, barrierId, rng) {
   const EV = require('../data/evolution_rules');
   log(`[daily] ${cfg.name}（${barrierId}）通关掉落：`
     + drops.map(d => `${EV.matName(d.type)}x${d.num}`).join(' ') + ` 金币+${silver}`
+    + (chargedVit > 0 ? ` 体力-${chargedVit}` : '')
     + ` 今日次数 ${usedTimes(cfg.chapter)}/${D.DAILY_TIMES_MAX}`);
   return { rewards: drops, silver };
 }
@@ -200,16 +211,19 @@ m_copy_fight_tos(conn, obj) {
   const bf = require('./servant').buildFormation(teamId, S.formations[teamId]);
   const members = [...(bf.field || []), ...(bf.bench || [])].filter(id => Number(id) > 0);
   if (!members.length) return err(ERR_TEAM_EMPTY, `曜日编队 ${teamId} 为空`);
-  // 体力：与主线出击同口径（出战队伍 costVit 之和；不足时 spendSortieVit 已回 262006"体力不足"）
-  if (!require('./vit').spendSortieVit(conn, teamId)) return;
-  s.times[cfg.chapter] = usedTimes(cfg.chapter) + 1;
-  // 战斗上下文：曜日无小地图，这里手工把 mapState 指到合成关卡配置上，
-  // 让 map_fight 的 mapCfg()/waves[copyId] 命中 DAILY_MAP_CONFIGS（fighting=0 → 结算不走地图推进）
-  S.mapState = { barrierId: copyId, lastId: teamId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [teamId] };
-  saveState();
-  pushDailyTimesUpdate(conn, cfg.chapter);
+  // R71 体力前置校验（必须在写入 S.mapState 之前完成，不扣体力不扣次数，胜利结算 settleRewards 统一实扣）
+  const VIT = require('./vit');
+  const cost = VIT.sortieCost(teamId);
+  if (cost > 0 && VIT.getVit() < cost) {
+    return err(V.ERR_VIT_NOT_ENOUGH, `体力不足（需 ${cost}，有 ${VIT.getVit()}）`);
+  }
+  // 战斗上下文：始终创建全新对象（防残留上次 dailyCharged=1），挂起待结算体力与章节
+  S.mapState = {
+    barrierId: copyId, lastId: teamId, pos: 0, fighting: 0, zone: 0, defeated: [], use_team_ids: [teamId],
+    dailyPendingCost: cost, dailyPendingChapter: cfg.chapter, dailyCharged: 0,
+  };
   log(`[daily] 进入 ${cfg.name}（${copyId}）：${D.DAILY_CHAPTERS[cfg.chapter].name} 第${cfg.tier}关`
-    + ` 队伍=${teamId} 敌方 lv${cfg.suggestLv} × ${cfg.rounds} 波，本日次数 ${usedTimes(cfg.chapter)}/${D.DAILY_TIMES_MAX}`);
+    + ` 队伍=${teamId} 敌方 lv${cfg.suggestLv} × ${cfg.rounds} 波（挂账体力 ${cost}，胜利结算实扣；当前已用 ${usedTimes(cfg.chapter)}/${D.DAILY_TIMES_MAX}）`);
   MF.handlers.m_copy_fight_tos(conn, obj);
 },
   },

@@ -1854,8 +1854,13 @@ function normalizeWeatherState(battleState) {
   let weather = Number(src.start_weather);
   if (!Number.isInteger(weather) || !VALID_WEATHER_IDS.has(weather)) weather = WEATHER_IDS.NONE;
   let end = Number(src.weather_end_round);
-  if (!Number.isFinite(end) || end < 0) end = 0;
-  end = Math.floor(end);
+  // R86：weather_end_round === -1 表示客户端原生支持的无限回合天气（仅 weather > 0 时保留，0 天气一律归 0）
+  if (weather !== WEATHER_IDS.NONE && end === -1) {
+    end = -1;
+  } else {
+    if (!Number.isFinite(end) || end < 0) end = 0;
+    end = Math.floor(end);
+  }
   if (weather === WEATHER_IDS.NONE) end = 0;
   battleState.weather = { start_weather: weather, weather_end_round: end };
   return battleState.weather;
@@ -11393,10 +11398,10 @@ function _settleRoundEndTicks(units, battleState) {
     });
   }
 
-  // 羲和（20380 日御）：烈日天气不会因回合数结束而消失
+  // 羲和（20380 日御）：烈日天气不会因回合数结束而消失（R86：无限回合天气 weather_end_round===-1 保持 -1 不被改写为 +4）
   if (battleState && battleState.weather && battleState.weather.start_weather === WEATHER_IDS.SUN) {
     const hasXihe = (units || []).some(u => u && u.hp > 0 && u.talent === 20380);
-    if (hasXihe) {
+    if (hasXihe && battleState.weather.weather_end_round > 0) {
       battleState.weather.weather_end_round = (battleState.weather.weather_end_round || 0) + 5;
     }
   }

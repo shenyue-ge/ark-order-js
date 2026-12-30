@@ -26,7 +26,8 @@
 const FC = require('./fight_core');
 
 // ---- 客户端硬口径 ----
-const DAILY_TIMES_MAX = 2;          // CopyDropView.remainTimes = 2 - getDailyTimes(20000+chapter)
+// R70：本地服由官方 2 次/章提至 30 次/章（客户端 Net2.lua PS-DAILY-COPY-TIMES 同步改写 CopyDropView 三处 2 - 为 30 -）
+const DAILY_TIMES_MAX = 30;
 const DAILY_TIMES_KEY_BASE = 20000; // 计数 key = 20000 + 章号（20001/20002/20003）
 const FUNC_ID_COPY_DROP = 4;        // GuideConst.FUNC_ID_COPY_DROP
 
@@ -84,7 +85,7 @@ const NATURE_POOL = {
   // nature: {color: [typeId...]}（取自 skill_data.SERVANT_PHYLE，均为有技能书的合法誓灵 id）
   6: { 2: [1126002, 1226002, 1426010, 1626006, 1126011], 3: [1036010, 1136017, 1336015, 1436004, 1336030], 4: [1046002, 1246003, 1346016, 1146023, 1446036] },
   2: { 2: [1422007, 1122014, 1522007, 1412013, 1112012], 3: [1032013, 1332013, 1432003, 1532004, 1032025], 4: [1042001, 1242006, 1342029, 1442021, 1142020] },
-  1: { 2: [1421005, 1021014, 1521014, 1621015, 1421006], 3: [1331003, 1031011, 1131006, 1231010, 1331021], 4: [1141007, 1241004, 1341001, 1141028, 1241018] },
+  1: { 2: [1421005, 1021014, 1421031, 1621015, 1421006], 3: [1331003, 1031011, 1131006, 1231010, 1331021], 4: [1141007, 1241004, 1341001, 1141028, 1241018] },
 };
 const COLOR_OF_TIER = { 1: 2, 2: 3, 3: 4 };
 
@@ -107,6 +108,14 @@ function wavesOf(barrierId) {
   return waves;
 }
 
+// R86：深层魔法三关开场无限回合天气（单一真相源，先于 DAILY_MAP_CONFIGS / DAILY_BARRIERS 声明防 TDZ）
+// 2010101 雨之束缚=暴雨(2)、2010201 风之束缚=乱流(4)、2010301 光之束缚=烈日(3)
+const INITIAL_WEATHERS = {
+  2010101: FC.WEATHER_IDS.RAIN,
+  2010201: FC.WEATHER_IDS.TURBULENCE,
+  2010301: FC.WEATHER_IDS.SUN,
+};
+
 // 合成 MAP_CONFIG：曜日副本没有小地图，但战斗完全复用 map_fight 的回合引擎——
 // 引擎只需要 waves[copyId] 与 bossPoint，monsterChain/fogAfter 留空即跳过全部地图推进分支。
 // dailyCopy 标记供 map_fight 在结算时改走曜日奖励（见 onBattleWon / pushFightResult）
@@ -118,6 +127,7 @@ for (const [chapter, ch] of Object.entries(DAILY_CHAPTERS)) {
       waves: { [bid]: wavesOf(bid) },
       bossPoint: bid,
       rewardServant: [],
+      initialWeather: INITIAL_WEATHERS[bid] || 0,
       dailyCopy: { chapter: Number(chapter), tier: idx + 1, name: BARRIER_NAMES[bid], chapterName: ch.short },
     };
   });
@@ -128,6 +138,7 @@ for (const [chapter, ch] of Object.entries(DAILY_CHAPTERS)) {
   ch.barriers.forEach((bid, idx) => {
     DAILY_BARRIERS[bid] = Object.assign({
       chapter: Number(chapter), tier: idx + 1, name: BARRIER_NAMES[bid], nature: ch.nature,
+      initialWeather: INITIAL_WEATHERS[bid] || 0,
     }, TIERS[idx + 1]);
   });
 }

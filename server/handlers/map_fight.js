@@ -977,7 +977,9 @@ function pushFightRound(conn, fightId, round, fightList, batchIdx, updates, roun
       S.fightState.wireUnits = (batch === 1 ? [] : (S.fightState.wireUnits || [])).concat(allies, enemies);
       if (batch === 1) {
         S.fightState.teamId = (S.mapState && S.mapState.lastId) || 1;
-        S.fightState.weather = S.fightState.weather || { start_weather: 0, weather_end_round: 0 };
+        const initW = Number(mapCfg().initialWeather) || 0;
+        S.fightState.weather = S.fightState.weather
+          || (initW > 0 ? { start_weather: initW, weather_end_round: -1 } : { start_weather: 0, weather_end_round: 0 });
         S.fightState.benchIds = benchIdsSnap;
         S.fightState.pendingEnters = [];
         S.fightState.standRemovals = [];

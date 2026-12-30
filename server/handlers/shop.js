@@ -93,6 +93,57 @@ function shop14DayKey(nowDate) {
   const d = nowDate || new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+// ---- R73 商店 9（唤灵殿堂兑换屋）：自然周（每周一 00:00）自动刷新 + GM m21_dare_season 联动 ----
+// 纯数字本地日期计算，避免 Android small-icu 下 toLocaleDateString('sv') 漂移。
+function localMondayDate(nowDate) {
+  const d = nowDate ? new Date(nowDate) : new Date();
+  const m = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+  const back = (m.getDay() + 6) % 7; // 周一=0 .. 周日=6
+  m.setDate(m.getDate() - back);
+  return m;
+}
+function shop9WeekKey(nowDate) {
+  const m = localMondayDate(nowDate);
+  const pad = n => String(n).padStart(2, '0');
+  return `${m.getFullYear()}-${pad(m.getMonth() + 1)}-${pad(m.getDate())}`;
+}
+function nextMondayAt(nowDate) {
+  const m = localMondayDate(nowDate);
+  m.setDate(m.getDate() + 7);
+  return Math.floor(m.getTime() / 1000);
+}
+function clearShop9Bought() {
+  const b = st().bought;
+  let cleared = 0;
+  for (const g of D.SHOP9_GOODS) {
+    if (b[g.id] != null) { delete b[g.id]; cleared++; }
+  }
+  return cleared;
+}
+// 老档缺 shop9Week 时首次进入清空一次历史售罄并落盘本周键，此后整周幂等不写盘，仅跨周刷新一次。
+function ensureShop9Rotation(nowDate) {
+  const s = st();
+  const wk = shop9WeekKey(nowDate);
+  if (s.shop9Week !== wk) {
+    const prev = s.shop9Week || '(老档首次)';
+    const cleared = clearShop9Bought();
+    s.shop9Week = wk;
+    saveState();
+    log(`[shop] 唤灵殿堂商店(9)周刷新 ${prev}→${wk}，重置 ${cleared} 项限购`);
+    return true;
+  }
+  return false;
+}
+function resetShop9(conn, nowDate) {
+  const s = st();
+  const cleared = clearShop9Bought();
+  s.shop9Week = shop9WeekKey(nowDate);
+  saveState();
+  log(`[shop] 唤灵殿堂商店(9)手动/换期刷新（week=${s.shop9Week}），重置 ${cleared} 项限购`);
+  if (conn && typeof conn.sendToc === 'function') pushDetail(conn, 9);
+  return cleared;
+}
 function clearShop14Bought() {
   const b = st().bought;
   for (const k of Object.keys(b)) {
@@ -256,10 +307,11 @@ function shopDefs(shopId) {
   return null;
 }
 function detailP(shopId) {
+  if (shopId === 9) ensureShop9Rotation();
   const defs = shopDefs(shopId);
   if (defs) {
     const owned = makeOwnershipIndex();
-    const nextRef = shopId === 1 ? nextRefreshAt() : (shopId === 14 ? nextMidnightAt() : 0);
+    const nextRef = shopId === 1 ? nextRefreshAt() : (shopId === 14 ? nextMidnightAt() : (shopId === 9 ? nextMondayAt() : 0));
     return { shop_id: shopId, shop_goods: defs.map(d => itemP(d, owned)), next_refresh_time: nextRef, open_time: 0, end_time: 0 };
   }
   if (shopId === 8) return FAM.shopDetailP(8);  // 结社商店（结社面板内打开）
@@ -333,6 +385,7 @@ m_shop_buy_tos(conn, obj) {
   if (!def) { log(`[shop] 购买被拒：shop=${shopId} goods=${gid} 不存在`); return reply(); }
   const s = st();
   if (shopId === 1) ensureRotation();       // 轮换可能已跨天，先对齐再校验次数
+  if (shopId === 9) ensureShop9Rotation();  // R73：唤灵殿堂商店可能已跨周，先对齐再校验限购
   const bought = Number(s.bought[gid] || 0);
 
   const isL2D = def.skin_id ? !!(def.l2d_price || isLive2dSkin(def.skin_id)) : false;
@@ -623,4 +676,7 @@ m_score_shop_buy_tos(conn, obj) {
 },
 };
 
-module.exports = { handlers, detailP, itemP, specialDefs, shop14Defs, nextRefreshAt, nextMidnightAt };
+module.exports = {
+  handlers, detailP, itemP, specialDefs, shop14Defs,
+  nextRefreshAt, nextMidnightAt, shop9WeekKey, nextMondayAt, ensureShop9Rotation, resetShop9,
+};

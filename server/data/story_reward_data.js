@@ -59,12 +59,11 @@ const FIRST_REWARD = {
   1110400: {"id":71000001,"num":2,"name":"剧情11-4","simple":"11-4"},
 };
 
-// 双倍（CfgShop.double）：maxTimes 同时是「可持有次数上限」与「每日可购买次数上限」
-// （ShopConfig.getDoubleMaxTimes 被 CopyDoubleBuyPanel.checkBuy 的 doubleUseTimes>=10 与
-//   getOneCost/getAllCost 的下标换算两处共用）；cost[i] = 今日第 i 次购买的**体力**价格
-// （CopyDoubleBuyPanel.checkBuy 拿 GlobalData.vit 比价，不足弹"体力不足"）
-const DOUBLE_MAX_TIMES = 10;
-const DOUBLE_COST = [150,150,150,150,150,150,150,150,150,150];
+// 双倍（CfgShop.double，R70 本地服由官方 10 提至 30）：maxTimes 同时是「可持有次数上限」与「每日可购买次数上限」
+// （客户端 Net2.lua PS-DOUBLE-MAX-TIMES 同步改写 ShopConfig.getDoubleMaxTimes 及 CopyDoubleBuyPanel.checkBuy）；
+// cost[i] = 今日第 i 次购买的**体力**价格（维持 150 体力/次）
+const DOUBLE_MAX_TIMES = 30;
+const DOUBLE_COST = [150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150,150];
 // 双倍功能解锁：CopyMainLineView 的 texDouble 点击提示"通关主线6-4后可开启该功能"，
 // 判据 CopyMgr.getCurChapter(TYPE_MAIN) >= 7（cur_chapter 由 m_copy_barrier_info_toc 下发）
 const DOUBLE_UNLOCK_CHAPTER = 7;

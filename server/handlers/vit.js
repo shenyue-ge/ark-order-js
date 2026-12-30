@@ -152,6 +152,20 @@ function spendSortieVit(conn, teamIds) {
   log(`[vit] 出击扣体力 ${cost}（队伍 [${list.join(',') || '无'}]）→ 余 ${getVit()}`);
   return true;
 }
+// R71 胜利结算安全扣体力（曜日副本等"进场校验、胜利实扣"路径共用）：
+// 战斗期间若外部途径扣过体力导致余额略低于挂账 cost，按当前余额安全钳制不拒发奖励；
+// actual<=0 时不误触结社贡献与活动体力任务，防止白刷。
+function chargeVitSafe(conn, cost) {
+  const need = Math.max(0, Math.floor(Number(cost) || 0));
+  if (need <= 0) return 0;
+  const actual = Math.min(getVit(), need);
+  if (actual <= 0) return 0;
+  addVit(conn, -actual);
+  require('./family').addContribution(conn, actual);
+  try { require('./act_extra').actEvent(conn, 'vit', actual, null); } catch (e) { /* 忽略 */ }
+  log(`[vit] 结算扣体力 ${actual}${actual < need ? `（挂账 ${need}，按余额钳制）` : ''} → 余 ${getVit()}`);
+  return actual;
+}
 
 // 道具产出发放（CfgItems.data）：体力/金币/水晶/御灵士经验直接进资产，**道具形态积分**
 // （data/score_items.js：CfgScoreItem∩form=2，如礼包里的协会点数 31000009）落 role_scores，
@@ -553,7 +567,7 @@ m_item_use_tos(conn, obj) {
   if (openMysteryGift(conn, g, want)) return;
   // 皮肤道具（22001xxx，CfgItems.data 为空，背包点击「使用」激活对应皮肤并消耗道具）
   if (useSkinItem(conn, g, want, Number(obj && obj.op_type) || 0)) return;
-  // 双倍次数扩展器（31000058，CfgItems.data 为空，form=3, link=1，三百四十九）：
+  // 双倍次数扩展器（31000058，CfgItems.data 为空，form=3, link=1，三百四十九；R70 上限随 DOUBLE_MAX_TIMES=30）：
   // 每消耗 1 个增加最多 10 次主线双倍持有次数（受 DOUBLE_MAX_TIMES 持有上限截断，不计入 buyUsed）。
   if (Number(g.type_id) === 31000058) {
     const SRH = require('./story_reward');
@@ -636,5 +650,5 @@ m_building_reward_tos(conn, obj) {
 },
   },
   onLogin, getVit, setVit, addVit, pushVit, computeLimits, pushLimit, pushStudyNotify,
-  sortieCost, spendSortieVit, checkVitReset, studyPending, grantItemRewards, grantServant, applyPanelExpand500,
+  sortieCost, spendSortieVit, chargeVitSafe, checkVitReset, studyPending, grantItemRewards, grantServant, applyPanelExpand500,
 };

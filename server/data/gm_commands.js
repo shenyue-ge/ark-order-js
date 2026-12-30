@@ -562,7 +562,9 @@ module.exports = {
       ctx.save();
       dare.handlers.m_dare_info_tos(ctx.conn);
       dare.pushRedPoints(ctx.conn);
-      return ctx.ok('已进入下一期：战胜记录/每周奖励重置（首通领取记录保留）');
+      // R73：换期同步刷新唤灵殿堂兑换商店（Shop 9）限购
+      require('../handlers/shop').resetShop9(ctx.conn);
+      return ctx.ok('已进入下一期：战胜记录/每周奖励及唤灵殿堂商店(Shop 9)限购已重置（首通领取记录保留）');
     },
   },
   'm21_re_dare': {

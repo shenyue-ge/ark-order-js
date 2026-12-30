@@ -39,11 +39,9 @@ const ST = require(path.join(ROOT, 'server', 'data', 'servant_types'));
 const ES = require(path.join(ROOT, 'server', 'data', 'enemy_skin'));
 const skinCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'server', 'skin_config.json'), 'utf8'));
 
-// 明确待办豁免（对应分组修复落地后必须立即删除条目；R64 maze_data:1643005 已在 D 组清零）：
+// 明确待办豁免（R64 maze_data:1643005 已在 D 组清零；R72 daily_copy_data:1521014 已在 E 组清零 → 全仓 0 豁免）：
 // 键格式：`${source}:${type}`
-const KNOWN_TODO_WAIVERS = new Map([
-  ['daily_copy_data:1521014', 'R72（E 组待修：daily_copy_data.js 无 Spine 敌方 1521014）'],
-]);
+const KNOWN_TODO_WAIVERS = new Map();
 
 function skinValidAt(type, lv) {
   const skin = ES.enemySkinOf(type, lv);

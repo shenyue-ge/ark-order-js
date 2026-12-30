@@ -228,6 +228,7 @@ function checkOnSendProto()
 	psInstallElementAutoMaskPatch()
 	psInstallDailyCopyTimesPatch()
 	psInstallDoubleMaxTimesPatch()
+	psInstallGmR55Patch()
 
 	if curStatus ~= STATE_CONNECTED and canReconnect and alwaysTrue then
 		reconnState = reconnStateManual
@@ -2407,5 +2408,151 @@ function psInstallDoubleMaxTimesPatch()
 	if psDoubleCfgPatched and psDoubleBuyPanelPatched then
 		psDoubleMaxTimesInstalled = true
 		print("PS-DOUBLE-MAX-TIMES installed max=" .. tostring(PS_DOUBLE_MAX))
+	end
+end
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- PS-GM-R55-UI（2026-12-30 R55/R68 D2-B）：
+--   ① 在「GM 商店 → 信仰（SubViewShop viewParam=5）」尾部追加 6 色全色满级金信仰虚拟条目
+--      （typeId 99500001..99500006，点击直发 m_role_freeshop_get_goods_tos → 服务端发放 9 颗该色 Lv15 金信仰）；
+--   ② 在「GM 指令（CfgDebug._params_SubViewCommand）」背包(2)/誓灵(4)/玩法(6) 页签末尾追加一键按钮：
+--      信仰一键满级(m21_faith_max=all) / 一键获取全皮肤(m21_skin_all=1) / 自律派遣一键完成(m21_auto_finish=1)。
+-- 严守 A1–A4：零 uvN、零裸全局、惰性 rawget、独立 pcall、不 require View 类。
+-- ═══════════════════════════════════════════════════════════════════════════
+local psGmR55Installed = false
+local psGmR55ShopPatched = false
+local psGmR55CmdPatched = false
+local psGmR55CmdInjected = false
+
+local PS_GM_FAITH_COLORS = {
+	{ color = 1, label = "绿·生命" },
+	{ color = 2, label = "红·物攻" },
+	{ color = 3, label = "橙·魔攻" },
+	{ color = 4, label = "黄·物防" },
+	{ color = 5, label = "紫·魔防" },
+	{ color = 6, label = "蓝·速度" },
+}
+
+local function psInjectGmR55Commands(cfgTable)
+	if psGmR55CmdInjected or type(cfgTable) ~= "table" then
+		return
+	end
+	local params = rawget(cfgTable, "_params_SubViewCommand")
+	if type(params) ~= "table" then
+		return
+	end
+	local function appendCmd(tabIdx, entry)
+		local list = params[tabIdx]
+		if type(list) ~= "table" then
+			return
+		end
+		for i = 1, #list do
+			if type(list[i]) == "table" and list[i].gmCode == entry.gmCode then
+				return
+			end
+		end
+		table.insert(list, entry)
+	end
+	appendCmd(2, { name = "信仰一键满级", gmCode = "m21_faith_max=all", codeParamVO = {} })
+	appendCmd(4, { name = "一键获取全皮肤", gmCode = "m21_skin_all=1", codeParamVO = {} })
+	appendCmd(6, { name = "自律派遣一键完成", gmCode = "m21_auto_finish=1", codeParamVO = {} })
+	psGmR55CmdInjected = true
+end
+
+function psInstallGmR55Patch()
+	if psGmR55Installed then
+		return
+	end
+
+	local DC = rawget(_G, "DebugConfig")
+	if type(DC) ~= "table" then
+		return
+	end
+
+	-- ① GM 商店 → 信仰（viewParam == 5）：追加 6 色全色满级金信仰代理 ItemVO
+	if not psGmR55ShopPatched and type(DC.getSubViewShopDatas) == "function" then
+		local origGetShop = DC.getSubViewShopDatas
+		local proxyCache = nil
+		DC.getSubViewShopDatas = function(viewParam, searchText)
+			local ok, list = pcall(origGetShop, viewParam, searchText)
+			if not ok or type(list) ~= "table" then
+				return {}
+			end
+			if viewParam ~= 5 then
+				return list
+			end
+			local IC = rawget(_G, "ItemConfig")
+			if type(IC) ~= "table" or type(IC.getItemVO) ~= "function" then
+				return list
+			end
+			if proxyCache == nil then
+				proxyCache = {}
+				for i = 1, #PS_GM_FAITH_COLORS do
+					local info = PS_GM_FAITH_COLORS[i]
+					local okVO, baseVO = pcall(IC.getItemVO, 24500000 + info.color)
+					if okVO and type(baseVO) == "table" then
+						local proxy = setmetatable({
+							typeId = 99500000 + info.color,
+							name = "全色金信仰·" .. info.label .. "(9件套)",
+							desc = "领取 1 套 9 颗满级 Lv15 纯" .. info.label .. "金色信仰（含中心槽，凑齐 X16 满连线）",
+							curNum = 1,
+						}, { __index = baseVO })
+						table.insert(proxyCache, proxy)
+					end
+				end
+			end
+			if #proxyCache == 0 then
+				return list
+			end
+			local extras = proxyCache
+			if type(DC.getItemsBySearchFilter) == "function" and type(searchText) == "string" and searchText ~= "" then
+				local okF, filtered = pcall(DC.getItemsBySearchFilter, proxyCache, searchText, "typeId", "name")
+				extras = (okF and type(filtered) == "table") and filtered or {}
+			end
+			if #extras == 0 then
+				return list
+			end
+			local out = {}
+			for i = 1, #list do
+				out[i] = list[i]
+			end
+			for i = 1, #extras do
+				out[#out + 1] = extras[i]
+			end
+			return out
+		end
+		psGmR55ShopPatched = true
+	end
+
+	-- ② GM 指令页签：在 DebugConfig.initGmConfig 后注入一键按钮（亦兼容已提前初始化的 CfgDebug）
+	if not psGmR55CmdPatched and type(DC.initGmConfig) == "function" then
+		local origInit = DC.initGmConfig
+		DC.initGmConfig = function(...)
+			local ok, r1, r2 = pcall(origInit, ...)
+			local CM = rawget(_G, "ConfigMgr")
+			if type(CM) == "table" and type(CM.getConfig) == "function" then
+				local okC, cfg = pcall(CM.getConfig, "CfgDebug")
+				if okC and type(cfg) == "table" then
+					psInjectGmR55Commands(cfg)
+				end
+			end
+			if not ok then
+				error(r1)
+			end
+			return r1, r2
+		end
+		local CM = rawget(_G, "ConfigMgr")
+		if type(CM) == "table" and type(CM.getConfig) == "function" then
+			local okC, cfg = pcall(CM.getConfig, "CfgDebug")
+			if okC and type(cfg) == "table" then
+				psInjectGmR55Commands(cfg)
+			end
+		end
+		psGmR55CmdPatched = true
+	end
+
+	if psGmR55ShopPatched and psGmR55CmdPatched then
+		psGmR55Installed = true
+		print("PS-GM-R55-UI installed (shop faith 6-color + command shortcuts)")
 	end
 end

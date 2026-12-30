@@ -1466,14 +1466,11 @@ const SKILL_EFFECT_RULES = {
     "name": "英雄之拳",
     "effType": 1007,
     "type": 1,
-    "statChanges": [
-      {
-        "target": "self",
-        "prop": 101,
-        "delta": 1,
-        "chance": 10
-      }
-    ]
+    "heroFistPerFeat": {
+      "prop": 101,
+      "delta": 1,
+      "chancePerStack": 10
+    }
   },
   "10227": {
     "id": 10227,
@@ -1657,6 +1654,16 @@ const SKILL_EFFECT_RULES = {
       }
     ]
   },
+  "10296": {
+    "id": 10296,
+    "name": "破釜沉舟",
+    "effType": 1007,
+    "type": 1,
+    "lowerEffectiveDef": true,
+    "bothSameRandomDefDown": {
+      "delta": -1
+    }
+  },
   "10302": {
     "id": 10302,
     "name": "爱知给予",
@@ -1749,14 +1756,10 @@ const SKILL_EFFECT_RULES = {
     "name": "深渊王权利 ",
     "effType": 1007,
     "type": 1,
-    "buffs": [
-      {
-        "target": "target",
-        "buffId": 50004,
-        "chance": 100,
-        "duration": 3
-      }
-    ]
+    "deepSleepSelfBoost": {
+      "count": 2,
+      "delta": 1
+    }
   },
   "10344": {
     "id": 10344,

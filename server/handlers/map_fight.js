@@ -2426,7 +2426,33 @@ m_fight_skill_select_tos(conn, obj) {
   // 场景可见的我方（＝aliveAllies − 本回合登场的替补）：只用于"选目标"（手动治疗回落/天击封锁回落），
   // 败判定/结算必须继续用 aliveAllies 全量（登场替补在场即算存活）。
   const sceneAllies = () => aliveAllies().filter(a => !enteringIds.has(a.id));
-  // 意图全量复算（延时攻击/元素唤醒可能已改变战场）+ 21840 超常感知 tips 展示（优先度加成已在 sortActors 结算）
+  // R107：午（22050）与青龙（23270）入场天赋补播前置到 refreshIntents(0) 之前，确保击杀/控场后意图与 21840 感知基于最新战场
+  actIndex = FC.runPendingEntranceCasts({
+    units, battleState: st, actIndex, fightList, roundEffects, bidOfUnit, selMap: st.selMap,
+    onWeatherChange: w => { st.weather = w; log(`[fight] 入场补播天气变更: ${w.start_weather}, 持续至第 ${w.weather_end_round} 回合`); },
+    onAfterAction: (u, qcfg, _qTargets, qres, idx) => {
+      const elHealed = (qres && qres.skillFailed) ? [] : applyElementSupport(u, qcfg, units, roundEffects, idx);
+      const killedInCast = new Set();
+      for (const e of qres) {
+        const victim = units.find(x => x.id === e.target);
+        if (!victim || victim.side === u.side) continue;
+        const dmg = Math.max(0, Number(e.hurt) || 0);
+        if (dmg > 0) st.dmgDealt = (st.dmgDealt || 0) + dmg;
+        if (dmg > (st.maxHit || 0)) st.maxHit = dmg;
+        if (Number(e.final_hp) <= 0 && dmg > 0 && !killedInCast.has(victim.id)) {
+          killedInCast.add(victim.id);
+          const n = qcfg.nature || 0;
+          st.killNature = st.killNature || {};
+          st.killNature[n] = (st.killNature[n] || 0) + 1;
+        }
+      }
+      const mvpRes = elHealed.length ? qres.concat(elHealed) : qres;
+      if (st.mvpStats) FS.accumulateResults(st.mvpStats, u, mvpRes, units);
+      mvpRoundLog.push({ actor: u, results: mvpRes });
+    },
+    onLog: (label, u, qcfg) => log(`[fight] ${label}天赋补播：${u.id} 释放 ${qcfg.id}（第${st.round}回合）`),
+  });
+  // 意图全量复算（延时攻击/元素唤醒/入场补播可能已改变战场）+ 21840 超常感知 tips 展示（优先度加成已在 sortActors 结算）
   refreshIntents(0);
   units.filter(u => u && u.hp > 0 && u.talent === 21840
     && Object.values(st.selMap).some(tid => Number(tid) === Number(u.id)))
@@ -2435,41 +2461,6 @@ m_fight_skill_select_tos(conn, obj) {
       src_type: 1, src_id: 21840, id: 218401, effect_phase: 0,
       change_type: 200000, change_value: [0], remove_round: 0,
     }));
-  // 青龙（23270 苍之疾走）：第 2 回合以独立行动补播入场技能（首包 round_start=1 不播 fight_list）
-  if (Number(st.round) >= 2) {
-    units.filter(u => u && u.hp > 0 && u.qinglongPending).forEach(u => {
-      u.qinglongPending = false;
-      const hasBaihu = units.some(b => b && b.hp > 0 && b.side === u.side && b.talent === 23300);
-      const pick = hasBaihu ? u.skills[u.skills.length - 1] : u.skills[Math.floor(Math.random() * u.skills.length)];
-      const qcfg = FC.skillCfg(pick && (pick.id || pick));
-      if (!qcfg) return;
-      const friend = FC.isFriendEff(qcfg.effType);
-      const pool = units.filter(x => x && x.hp > 0 && x.side === (friend ? u.side : (u.side === 0 ? 1 : 0)));
-      if (!pool.length) return;
-      const main = pool[Math.floor(Math.random() * pool.length)];
-      let qTargets = FC.targetsOfEff(qcfg.effType, u.side, units, main, u, qcfg.id);
-      if (!qTargets.length) qTargets = friend ? [u] : [main];
-      const qres = FC.settleSkill(u, qcfg, qTargets, units, null, actIndex, st) || [];
-      const qeff = FC.applySkillEffects(u, qcfg, qTargets, units, actIndex, st, qres) || [];
-      const qtal = FC.checkTalentsAfterSkill(u, qcfg, qTargets, qres, units, actIndex, st) || [];
-      fightList.push({
-        atk_id: bidOfUnit(u), skill_id: qcfg.id, index: actIndex,
-        power_point: ((u.skills || []).find(x => Number(x.id) === Number(qcfg.id)) || {}).pp || 0,
-        effect_list: qres.map(e => ({
-          type: 0, target: bidOfUnit(units.find(x => x.id === e.target) || { bid: e.target }),
-          hurt: e.hurt, final_hp: e.final_hp,
-          shield_hurt: Number(e.shield_hurt) || 0, final_shield: Number(e.final_shield) || 0,
-          element_shield_hurt: 0, final_element_shield: 0, extra: e.extra,
-        })),
-        result: (qres && qres.skillFailed) ? (qres.failResult || 7) : 0,
-      });
-      if (qres.wakeEffects && qres.wakeEffects.length) roundEffects.push(...FC.flattenEffects(qres.wakeEffects));
-      if (qeff.length) roundEffects.push(...qeff);
-      if (qtal.length) roundEffects.push(...qtal);
-      actIndex++;
-      log(`[fight] 青龙天赋补播：${u.id} 释放 ${qcfg.id}（第${st.round}回合）`);
-    });
-  }
 
   for (let ai = 0; ai < actors.length; ai++) {
     const actor = actors[ai];

@@ -785,7 +785,7 @@ const TALENT_INFO = {
   "20720": {
     "id": 20720,
     "name": "银臂的军神",
-    "desc": "使用拳类技能造成克制伤害有50%几率提升1级物攻；非光系拳类技能可获得同属性伤害修正"
+    "desc": "使用拳类技能造成克制伤害后，自身提升1~2级物攻；非光系拳类技能可获得同属性伤害修正"
   },
   "20730": {
     "id": 20730,
@@ -3770,13 +3770,15 @@ const TALENT_RULES = {
     skillNatureDmgBoost: 0.50,
     skillNatureMit: 0.30,
   },
-  // 55. 努阿达：银臂的军神
+  // 55. 努阿达：银臂的军神（R104 对齐 bc64：100% 提升 1~2 级物攻）
   20720: {
     id: 20720,
     name: '银臂的军神',
     triggerType: 'punch_master',
     punchSameBonus: true,
-    punchCritAtkUpChance: 50,
+    punchCritAtkUpChance: 100,
+    punchCritAtkUpMin: 1,
+    punchCritAtkUpMax: 2,
   },
   // 56. 赫菲斯托斯：圣器锻冶
   21520: {

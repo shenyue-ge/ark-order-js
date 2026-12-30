@@ -1046,11 +1046,30 @@ const handlers = {
       MF.activateElement(f, units, Number(obj.element_id), roundEffects);
     }
 
-    // 回合初天赋（effect_phase=8）
-    const startRoundFx = FC.settleRoundStartTalents(units, f);
+    // 回合初天赋（effect_phase=8；R107 修正原 2 参调用传齐 round/actIndex/battleState）
+    const startRoundFx = FC.settleRoundStartTalents(units, f.round || 1, actIndex, f);
     if (startRoundFx.length) roundEffects.push(...startRoundFx);
 
-    // 敌方意图预演（保持 depth0）
+    const aliveSide = side => units.filter(u => u && u.side === side && u.hp > 0);
+    const wireOf = id => bidOfUnit(units.find(u => u.id === id) || (f.wireUnits || []).find(u => u && u.id === id) || { bid: id });
+
+    // R107：午（22050）与青龙（23270）入场补播；完成后按最新存活敌方重建 f.selMap
+    actIndex = FC.runPendingEntranceCasts({
+      units, battleState: f, actIndex, fightList, roundEffects,
+      bidOfUnit: u => (u && u.bid != null ? u.bid : wireOf(u && u.id)),
+      onWeatherChange: w => { f.weather = w; },
+      onAfterAction: (u, qcfg, _qTargets, qres, idx) => {
+        const elHealed = (u.side === 0 && !(qres && qres.skillFailed))
+          ? MF.applyElementSupport(u, qcfg, units, roundEffects, idx)
+          : [];
+        const mvpRes = elHealed.length ? qres.concat(elHealed) : qres;
+        FS.accumulateResults(f.mvpStats, u, mvpRes, units);
+        mvpRoundLog.push({ actor: u, results: mvpRes });
+      },
+      onLog: (label, u, qcfg) => log(`[miracle] ${label}天赋补播：${u.id} 释放 ${qcfg.id}（第${f.round}回合）`),
+    });
+
+    // 敌方意图预演（保持 depth0，在入场补播后按最新存活敌方重建）
     f.selMap = {};
     (f.enemies || []).filter(e => e && e.hp > 0 && !enteringIds.has(e.id)).forEach(e => {
       const ch = FC.aiChoose(e, units, f);
@@ -1060,9 +1079,6 @@ const handlers = {
     FC.applySkillPriorities(units, f, {});
     const actors = FC.sortActors(units, f, {});
     actors.forEach(a => { if (a && a.skillLockRound && a.skillLockRound < f.round) { a.skillLock = null; a.skillLockRound = 0; } });
-
-    const aliveSide = side => units.filter(u => u && u.side === side && u.hp > 0);
-    const wireOf = id => bidOfUnit(units.find(u => u.id === id) || (f.wireUnits || []).find(u => u && u.id === id) || { bid: id });
 
     for (let ai = 0; ai < actors.length; ai++) {
       const actor = actors[ai];

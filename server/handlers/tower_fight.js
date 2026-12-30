@@ -599,6 +599,32 @@ function resolveRound(f, selMap, elementId) {
     }
   }
 
+  // R107：午（22050）与青龙（23270）入场补播（同步覆盖自律派遣 auto_fight round=1 首回合）
+  actIndex = FC.runPendingEntranceCasts({
+    units, battleState: f, actIndex, fightList, roundEffects,
+    bidOfUnit: u => u.id, // tower_fight.wireRound 统一转 bid
+    onWeatherChange: w => { f.weather = w; log(`[tower] 入场补播天气变更: ${w.start_weather}, 持续至第 ${w.weather_end_round} 回合`); },
+    onAfterAction: (u, qcfg, _qTargets, qres, idx) => {
+      if (!(qres && qres.skillFailed)) applyElementSupport(u, qcfg, units, roundEffects, idx);
+      const killedInCast = new Set();
+      for (const e of qres) {
+        const victim = units.find(x => x.id === e.target);
+        if (!victim || victim.side === u.side) continue;
+        const dmg = Math.max(0, Number(e.hurt) || 0);
+        if (dmg > 0) f.dmgDealt = (f.dmgDealt || 0) + dmg;
+        if (dmg > (f.maxHit || 0)) f.maxHit = dmg;
+        if (Number(e.final_hp) <= 0 && dmg > 0 && !killedInCast.has(victim.id)) {
+          killedInCast.add(victim.id);
+          const n = qcfg.nature || 0;
+          f.killNature = f.killNature || {};
+          f.killNature[n] = (f.killNature[n] || 0) + 1;
+          f.killsTotal = (f.killsTotal || 0) + 1;
+        }
+      }
+    },
+    onLog: (label, u, qcfg) => log(`[tower] ${label}天赋补播：${u.id} 释放 ${qcfg.id}（第${f.round}回合）`),
+  });
+
   FC.applySkillPriorities(units, f, null); // 批次E：官方技能优先度进排序
   const actors = FC.sortActors(units, f);
   for (let ai = 0; ai < actors.length; ai++) {

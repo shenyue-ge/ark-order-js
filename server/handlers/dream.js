@@ -573,6 +573,23 @@ function resolveRound(f, selMap) {
   let actIndex = 0;
   const startTalents = FC.settleRoundStartTalents(units, f.round || 1, actIndex, f);
   if (startTalents.length) roundEffects.push(...startTalents);
+  // R107：午（22050）与青龙（23270）入场补播（幻梦战 plannedMap 构建前，沿用速度序，不走元素唤醒专属改写）
+  actIndex = FC.runPendingEntranceCasts({
+    units, battleState: f, actIndex, fightList, roundEffects, bidOfUnit,
+    resolveSkillCfg: id => R.dreamSkillCfg(id) || FC.skillCfg(id),
+    applyExclusive: false,
+    onWeatherChange: w => { f.weather = w; log(`[dream] 入场补播天气变更: ${w.start_weather}, 持续至第 ${w.weather_end_round} 回合`); },
+    onAfterAction: (_u, _qcfg, _qTargets, qres) => {
+      qres.forEach(e => {
+        const t = byId.get(e.target);
+        if (t && e.hurt > 0 && t.hp > 0) {
+          t.rage = R.rageAfterHit(t.rage);
+          roundEffects.push(rageEffect(t, 4));
+        }
+      });
+    },
+    onLog: (label, u, qcfg) => log(`[dream] ${label}天赋补播：${u.id} 释放 ${qcfg.id}（第${f.round}回合）`),
+  });
   const aliveFoes = side => units.filter(u => u.hp > 0 && u.side !== side);
   const aliveFriends = side => units.filter(u => u.hp > 0 && u.side === side);
   const manualOf = u => (u.side === 0 && selMap) ? (selMap[u.id] || (u.bid != null ? selMap[u.bid] : null) || null) : null;

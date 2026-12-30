@@ -210,6 +210,7 @@ function runBattle(opts) {
           const spec = enemyBench.shift();
           const sub = MF.mkEnemyUnit(spec, nextIdx++, enemies[ei].pos);
           sub.bid = alloc.next(1);
+          sub.enteringRound = f.round; // R107：敌方替补同回合不提前补播入场技能，下一行动回合再播
           if (!sub.skin) sub.skin = ES.enemySkinOf(spec.type, sub.level, spec.skin);
           enemies[ei] = sub;
           monsters.push({ id: Number(sub.skin) || 0, val: Number(sub.level) || 1, type: Number(sub.talent) || 0 });

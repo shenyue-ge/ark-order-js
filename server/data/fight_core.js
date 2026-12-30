@@ -732,11 +732,19 @@ function isWireBid(n) {
 //   targetId      事件目标，默认 unit.id（目标不是本人时显式传）
 //
 // 返回真实变化量；被 ±6 顶住时为 0 且**不发事件**（客户端对 0 会 printError）。
+// 运行时有效属性（兼容 20330 奇美拉变属性与 10193 人狼化形，供后土 22670 等全局光环复用）
+function effectiveUnitNature(u) {
+  if (!u) return 0;
+  if (u.talent === 20330 && u.chimeraNature != null) return Number(u.chimeraNature);
+  return Number(natureOf(u));
+}
+
 function gainStat(unit, prop, delta, ctx) {
   if (!unit) return 0;
   // P1 纠偏（一百三十三）：四个"写了没人读"的免疫/锁定在这里生效。
   // 只作用于能力等级增减，不拦 HP/护盾（那些走 change_type 200000/200001）。
   let d = Number(delta) || 0;
+  const activePool = (ctx && ctx.allUnits) || _activeUnitsStack[_activeUnitsStack.length - 1] || null;
   if (d < 0 && unit.nightNoDrop && ctx && Number(ctx.atkId) === Number(unit.id) && Number(ctx.srcId) > 0
       && (unit.skills || []).some(s => Number(s.id) === Number(ctx.srcId))) {
     return 0; // 10336 暗夜主宰：夜晚/夜幕下不因自身技能效果降能力（自身技能 id 命中才免）
@@ -744,6 +752,11 @@ function gainStat(unit, prop, delta, ctx) {
   if (d < 0) {
     if ((unit.statDownImmuneRounds || 0) > 0 || unit.bossImmuneDebuff) return 0; // 10329 简单维修 / 晨曦之终拉 Lv80 能力不可下降
     if ((unit.shieldImmuneRounds || 0) > 0 && (Number(unit.shield) || 0) > 0) return 0; // 10374 母河庇佑
+    // R112 后土（22670 土正）：在场时，己方土系誓灵不会受到等级下降的影响（置于 20200 反转之前，重置类 isReset 除外）
+    if (!(ctx && ctx.isReset) && activePool && effectiveUnitNature(unit) === 4
+        && activePool.some(u => u && u.hp > 0 && u.side === unit.side && u.talent === 22670)) {
+      return 0;
+    }
     if ((unit.debuffDoubleRounds || 0) > 0) d *= 2;                           // 10409 高温烘烤
   } else if (d > 0) {
     if ((unit.defLockRounds || 0) > 0 && Number(prop) === 103) return 0;      // 10033 融甲之爪（物防不可上升）
@@ -758,6 +771,12 @@ function gainStat(unit, prop, delta, ctx) {
   //    反转只改最终方向，否则会出现"因不可下降被拦 → 反转成上升"这类逻辑倒挂。
   // 事件按 final 方向发（客户端看到的就是实际发生的升降）。
   if (d !== 0 && unit.talent === 20200) d = -d;
+  // R112 多闻天（22290 慧伞）：己方能力等级下降时单次至多下降 1 级（置于 10409 翻倍与 20200 反转之后，
+  // 确保「高温烘烤 -1×2→-2」与「天邪鬼 +2 反转→-2」均被封顶至 -1；重置类 isReset 除外）
+  if (d < -1 && !(ctx && ctx.isReset) && activePool
+      && activePool.some(u => u && u.hp > 0 && u.side === unit.side && u.talent === 22290)) {
+    d = -1;
+  }
   // 10186 飞升灵药：飞升中的誓灵提升能力等级时额外 +1 级（只加成正向提升）
   if (d > 0 && (unit.ascendRounds || 0) > 0) d += 1;
   // 22270 大吉祥天（宝莲）：受庇佑誓灵本回合提升能力等级时额外提升 1 级（收口统一出口，反转之后、仅正向）
@@ -1963,8 +1982,8 @@ function isDelaySkill(skillId) {
   return DELAY_SKILL_IDS.has(Number(skillId));
 }
 
-// 拳类技能判定（炎王之拳 10034、崩岩粉碎拳 10060、苍天之拳 10068、涌动之拳 10140、光速之拳 10154、百炼之拳 10179、英雄之拳 10222 等）
-const PUNCH_SKILL_IDS = new Set([10006, 10008, 10024, 10034, 10043, 10057, 10060, 10068, 10078, 10140, 10154, 10179, 10222]);
+// 拳类技能判定（bc64 CfgSkillDetail 全表精确 8 项：炎王之拳 10034 / 崩岩粉碎拳 10060 / 苍天之拳 10068 / 涌动之拳 10140 / 光速之拳 10154 / 百炼之拳 10179 / 英雄之拳 10223 / 光熊之拳 10387）
+const PUNCH_SKILL_IDS = new Set([10034, 10060, 10068, 10140, 10154, 10179, 10223, 10387]);
 function isPunchSkill(skillId) {
   const c = skillCfg(skillId);
   return (c && c.name && c.name.includes('拳')) || PUNCH_SKILL_IDS.has(Number(skillId));
@@ -2349,31 +2368,11 @@ function _checkEntranceTalents(units, battleState, currentRound) {
       });
     }
 
-    // 午（22050 驹光过隙）：出场后提前额外释放一次神罚时刻（10129），每场战斗一次
-    // （三百一十三·续：extraJudgmentOnce 原是死配置——全库 0 消费方，天赋整段未实现；
-    //   接线形态与青龙 23270 入场施技同款：首包只认 effect，fight_list 被客户端无视）
+    // 午（22050 驹光过隙，R107）：出场后提前额外释放一次神罚时刻（10129），每场战斗一次。
+    // 首包（round_start=1）客户端不播 fight_list，与青龙（23270）统一挂起由 runPendingEntranceCasts 在首个行动回合最前端补播。
     if (u.talent === 22050 && !u.extraJudgmentDone) {
       u.extraJudgmentDone = true;
-      const penaltyCfg = skillCfg(10129);
-      const penaltyFoes = (units || []).filter(f => f && f.hp > 0 && f.side !== u.side);
-      if (penaltyCfg && penaltyFoes.length > 0) {
-        const ptar = (penaltyCfg.selEffType === 1 || penaltyCfg.selEffType === 3)
-          ? penaltyFoes : [penaltyFoes[Math.floor(Math.random() * penaltyFoes.length)]];
-        const pres = settleSkill(u, penaltyCfg, ptar, units, () => 0.5, 0, battleState);
-        (pres || []).forEach(r => {
-          const dmg = Number(r && r.hurt) || 0;
-          if (dmg > 0 && r.target != null) {
-            effects.push({
-              trigger_count: 0, atk_servant_id: u.id, src_servant_id: u.id, tar_servant_ids: [r.target],
-              src_type: 1, src_id: 22050, id: 22050, effect_phase: 1,
-              change_type: 200000, change_value: [-dmg], remove_round: 0,
-            });
-          }
-        });
-        ((pres && pres.wakeEffects) || []).forEach(e => {
-          effects.push(Object.assign({}, e, { effect_phase: 1 }));
-        });
-      }
+      u.extraJudgmentPending = true;
     }
 
     // 128. 凡赛堤（22990 审判）：战斗开始时敌方被添加法典
@@ -4411,58 +4410,43 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
     // 神楽Meu（22820 清楚系主播）：被攻击时攻击方攻击能力等级视作0
     const atkLv = (t.talent === 22820) ? 0 : Math.max(rawAtkLv, sigrunAtkLvOverride);
 
-    let defLv = cfg.type === 1
+    // P2 激昂战意（1242013）/ 涌动之拳（3021004）：每目标循环内只读取并消费一次 nextDefPierce
+    const useNextDefPierce = !!actor.nextDefPierce;
+    if (useNextDefPierce) actor.nextDefPierce = false;
+    // R110 同源防御档修正辅助（2 参：rawLv, isPhy），供常规防御与 lowerEffectiveDef（10296 破釜沉舟）统一复用
+    const resolveDefLv = (rawLv, isPhy) => {
+      let lv = rawLv;
+      // 神楽Meu（22820 清楚系主播）：攻击时将目标正向能力等级视作负面
+      if (actor.talent === 22820 && lv > 0) lv = -lv;
+      // 33. 瓦利（22140 复仇者）：无视击败过己方誓灵的敌人的正向防御与闪避能力等级
+      if (actor.talent === 22140 && actor.valiRevengeAgainst === t.id) lv = Math.min(0, lv);
+      // 罗刹（23150 魔道恶鬼）：目标物防 >= 2 时无视正向防御，介于 [-2, 2) 时将防御等级视作 -2
+      if (actor.talent === 23150 && isPhy) {
+        if (lv >= 2) lv = Math.min(0, lv);
+        else if (lv >= -2) lv = -2;
+      }
+      // 布伦希尔德（20030 女武神之心）：攻击时无视目标所有正向的能力等级变化
+      if (actor.talent === 20030) lv = Math.min(0, lv);
+      // 夏色祭（21950 友情的力量！）：若目标本回合已被攻击过，无视正向防御等级
+      if (actor.talent === 21950 && t.hitThisRound) lv = Math.min(0, lv);
+      // P2 激昂战意 / 涌动之拳：下一次攻击无视物防等级提升
+      if (useNextDefPierce) lv = Math.min(0, lv);
+      // P3-A 军刀突刺（10380 专属改写·3446003）：目标 3 回合内受到的伤害无视其正向防御等级
+      if ((t.defPierceRounds || 0) > 0) lv = Math.min(0, lv);
+      // 精灵之音（10187）：目标下次声音技伤害+50%，且该次攻击无视敌方的防御等级提升
+      if (isSoundSkill(cfg.id) && actor.nextSoundBoost && actor.nextSoundBoost.ignoreDefLvUp) lv = Math.min(0, lv);
+      // 10243 天国复仇：无视「攻击过己方」的敌方誓灵的物防等级
+      if (skillRule && skillRule.ignoreDefUpAttackedAlly && lv > 0
+          && (allUnits || []).some(u => u && u.hp > 0 && u.side === actor.side
+            && (u.hitByServants || []).some(h => Number(h.id) === Number(t.id)))) {
+        lv = Math.min(0, lv);
+      }
+      return lv;
+    };
+    const rawDefLv = cfg.type === 1
       ? ((t.statLevels && t.statLevels[103]) != null ? t.statLevels[103] : (t.phy_def_lv || 0))
       : ((t.statLevels && t.statLevels[104]) != null ? t.statLevels[104] : (t.mag_def_lv || 0));
-    // 神楽Meu（22820 清楚系主播）：攻击时将目标正向能力等级视作负面
-    if (actor.talent === 22820 && defLv > 0) {
-      defLv = -defLv;
-    }
-
-            // 33. 瓦利（22140 复仇者）：无视击败过己方誓灵的敌人的正向防御与闪避能力等级
-    if (actor.talent === 22140 && actor.valiRevengeAgainst === t.id) {
-      defLv = Math.min(0, defLv);
-    }
-
-    // 罗刹（23150 魔道恶鬼）：目标物防 >= 2 时无视正向防御，介于 [-2, 2) 时将防御等级视作 -2
-    if (actor.talent === 23150 && cfg.type === 1) {
-      if (defLv >= 2) defLv = Math.min(0, defLv);
-      else if (defLv >= -2) defLv = -2;
-    }
-
-// 布伦希尔德（20030 女武神之心）：攻击时无视目标所有正向的能力等级变化
-    if (actor.talent === 20030) {
-      defLv = Math.min(0, defLv);
-    }
-
-    // 夏色祭（21950 友情的力量！）：若目标本回合已被攻击过，无视正向防御等级
-    if (actor.talent === 21950 && t.hitThisRound) {
-      defLv = Math.min(0, defLv);
-    }
-
-    // P2 激昂战意（1242013）/ 涌动之拳（3021004）：下一次攻击无视物防等级提升
-    if (actor.nextDefPierce) {
-      defLv = Math.min(0, defLv);
-      actor.nextDefPierce = false;
-    }
-    // P3-A 军刀突刺（10380 专属改写·3446003）：目标 3 回合内受到的伤害无视其正向防御等级
-    if ((t.defPierceRounds || 0) > 0) {
-      defLv = Math.min(0, defLv);
-    }
-    // 精灵之音（10187）：目标下次声音技伤害+50%，且该次攻击无视敌方的防御等级提升
-    // （nextSoundBoost 稍后在声音段消费 dmg 并清空，此处只读；多段声音技只有首个目标吃到，与 dmg 同口径）
-    if (isSoundSkill(cfg.id) && actor.nextSoundBoost && actor.nextSoundBoost.ignoreDefLvUp) {
-      defLv = Math.min(0, defLv);
-    }
-    // 10243 天国复仇：无视「攻击过己方」的敌方誓灵的物防等级（desc 完成时态 ⇒ 战斗内累计口径，
-    // 与瓦利 22140「击败过己方」同族；hitByServants 记录在受击者身上，判定 = 施术者一侧任一存活单位被 t 打过）。
-    // ⚠️ 必须放在 `let def = ... * attrLvMul(defLv)`（下方防御乘区）之前——2997 的 P4 ignoreDefUp
-    //    在 def 之后改 defLv 属既有死代码（本条不沿用那个位置）；defLv 此处已是 cfg.type 对应防档，只压正向。
-    if (skillRule && skillRule.ignoreDefUpAttackedAlly && defLv > 0
-        && (allUnits || []).some(u => u && u.hp > 0 && u.side === actor.side
-          && (u.hitByServants || []).some(h => Number(h.id) === Number(t.id)))) {
-      defLv = Math.min(0, defLv);
-    }
+    let defLv = resolveDefLv(rawDefLv, cfg.type === 1);
 
     // 古河渚（22310 光坂连结）：己方有存活古河渚且攻击方有盾时，攻击附加等量护盾攻击力
     let nagisaAtkBonus = 0;
@@ -4509,6 +4493,14 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       const pDef = t.attrs.phy_def * attrLvMul(defLvPhy);
       const mDef = t.attrs.mag_def * attrLvMul(defLvMag);
       def = Math.max(pDef, mDef) * (hasNuwaAura(t, allUnits) ? 1.15 : 1.0);
+    }
+    // R110 破釜沉舟（10296）：取敌方真实较低的一项有效防御计算伤害（不强制无视正向防御等级，复用 resolveDefLv）
+    if (skillRule && skillRule.lowerEffectiveDef) {
+      const rawLvP = (t.statLevels && t.statLevels[103]) != null ? t.statLevels[103] : (t.phy_def_lv || 0);
+      const rawLvM = (t.statLevels && t.statLevels[104]) != null ? t.statLevels[104] : (t.mag_def_lv || 0);
+      const lvP = resolveDefLv(rawLvP, true);
+      const lvM = resolveDefLv(rawLvM, false);
+      def = Math.min(t.attrs.phy_def * attrLvMul(lvP), t.attrs.mag_def * attrLvMul(lvM)) * (hasNuwaAura(t, allUnits) ? 1.15 : 1.0);
     }
     // P3-A 心算（10378 专属改写·3442002）：4 回合内自身攻击取敌方较低防御
     if ((actor.mentalMathRounds || 0) > 0) {
@@ -6324,31 +6316,9 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
     // =========================================================================
     // SR 阶段一（Phase 1）受创后反应
     // =========================================================================
-    // 辉夜姬（20140 不可侵犯）：受到物理攻击伤害时，攻击者物攻下降2级
+    // 辉夜姬（20140 不可侵犯）：受到物理攻击伤害时，攻击者物攻下降2级（R112 迁入 gainStat）
     if (t.talent === 20140 && cfg.type === 1 && hurt > 0 && actor.hp > 0) {
-      actor.statLevels = actor.statLevels || {};
-      const oldAtk = actor.statLevels[101] || 0;
-      const newAtk = Math.max(-6, oldAtk - 2);
-      const delta = newAtk - oldAtk;
-      actor.statLevels[101] = newAtk;
-      const an = PROP_ATTR_NAMES[101];
-      if (an) actor[an] = newAtk;
-      if (delta < 0) {
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-          src_servant_id: t.id,
-          tar_servant_ids: [actor.id],
-          src_type: 1,
-          src_id: 20140,
-          id: 20140,
-          effect_phase: phase,
-          change_type: 100000,
-          change_value: [encodeAttrVal(101, delta, newAtk)],
-          remove_round: 0,
-        });
-        notifyBehemothOnStatDrop(actor, Math.abs(delta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
-      }
+      gainStat(actor, 101, -2, { effects: wakeEffects, srcId: 20140, srcType: 1, atkId: actor.id, srcServantId: t.id, phase, allUnits, rnd });
     }
 
     // 克希拉（22800 附肢触须）：单次受伤超过10%生命时，己方全体角色获得一根附肢触须
@@ -6368,17 +6338,21 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       });
     }
 
-    // 诺登斯（22460 梦境狩猎者）：造成伤害陷入深层睡眠2回合，再次伤害解除
-    // （三百一十三：CfgBuff[22460]「深层睡眠」带 eff 动画——施加/解除必须成对下发 300019/300020）
-    if (actor.talent === 22460 && hurt > 0) {
-      if ((t.deepSleepRounds || 0) > 0) {
+    // R106：必须在 22460 清空深层睡眠之前快照，供 10340（深渊王权利）判定
+    const wasDeepAsleep = (t.deepSleepRounds || 0) > 0;
+    // 诺登斯（22460 梦境狩猎者）：造成伤害陷入深层睡眠2回合，再次伤害解除（护盾无法阻止深层睡眠生效）
+    // （三百一十三：CfgBuff[22460]「深层睡眠」带 eff 动画——施加/解除必须成对下发 300019/300020；致死目标不挂/不摘）
+    if (actor.talent === 22460 && (hurt > 0 || shieldHurt > 0)) {
+      if (wasDeepAsleep) {
         t.deepSleepRounds = 0;
-        wakeEffects.push({
-          trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [t.id],
-          src_type: 1, src_id: 60120, id: 60120, effect_phase: phase,
-          change_type: 300020, change_value: [22460], remove_round: 0,
-        });
-      } else {
+        if (after > 0 || isMultiBarPending(t)) {
+          wakeEffects.push({
+            trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [t.id],
+            src_type: 1, src_id: 60120, id: 60120, effect_phase: phase,
+            change_type: 300020, change_value: [22460], remove_round: 0,
+          });
+        }
+      } else if (after > 0 || isMultiBarPending(t)) {
         (allUnits || []).forEach(u => {
           if (u && u.side === t.side) {
             if ((u.deepSleepRounds || 0) > 0) {
@@ -6396,6 +6370,20 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
           trigger_count: 0, atk_servant_id: actor.id, src_servant_id: actor.id, tar_servant_ids: [t.id],
           src_type: 1, src_id: 22460, id: 22460, effect_phase: phase,
           change_type: 300019, change_value: [encodeBuffVal(22460, 1)], remove_round: 2,
+        });
+      }
+    }
+    // R106 深渊王权利（10340）：攻击「深层睡眠」目标造成伤害（含护盾吸收）后，自身随机 2 项不同常规能力提升 1 级
+    if (skillRule && skillRule.deepSleepSelfBoost && wasDeepAsleep
+        && (hurt > 0 || shieldHurt > 0) && actor.hp > 0) {
+      const cnt = Math.min(STANDARD_STAT_PROPS.length, Number(skillRule.deepSleepSelfBoost.count) || 2);
+      const delta = Number(skillRule.deepSleepSelfBoost.delta) || 1;
+      const pool = STANDARD_STAT_PROPS.slice();
+      for (let k = 0; k < cnt && pool.length > 0; k++) {
+        const p = pool.splice(Math.floor(rnd() * pool.length), 1)[0];
+        gainStat(actor, p, delta, {
+          effects: wakeEffects,
+          srcId: cfg.id, srcType: 3, atkId: actor.id, srcServantId: actor.id, phase,
         });
       }
     }
@@ -6824,9 +6812,9 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
         const pk = nonZero[Math.floor(Math.random() * nonZero.length)];
         const p = Number(pk);
         const lv = t.statLevels[p] || 0;
-        const newTargetLv = lv < 0 ? 0 : Math.max(0, lv - 3);
+        const newTargetLv = lv < 0 ? 0 : Math.max(0, lv - 3); /* R8-allow: reset/transfer (22660 奥斯卡正削归零) */
         const tDelta = newTargetLv - lv;
-        t.statLevels[p] = newTargetLv;
+        t.statLevels[p] = newTargetLv; /* R8-allow: reset/transfer */
         const tAn = PROP_ATTR_NAMES[p];
         if (tAn) t[tAn] = newTargetLv;
         if (tDelta !== 0) {
@@ -6925,17 +6913,16 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       triggerUnitDeathHooks(t, allUnits, wakeEffects, actor.id, phase, actor.id);
     }
 
-    // 76. 赫拉克勒斯（21550 十二功绩）：自身使用技能或受到技能攻击后增加1次功绩
-    if (hurt > 0 && t && t.talent === 21550) {
+    // 76. 赫拉克勒斯（21550 十二功绩，R108）：自身使用技能或受到技能攻击（含护盾吸收）后增加 1 次功绩；
+    // 须以 after > 0 || isMultiBarPending(t) 守卫（此处 t.hp 尚未在 L8005 落账，致死目标不得叠层推包）
+    if ((hurt > 0 || shieldHurt > 0) && t && t.talent === 21550 && (after > 0 || isMultiBarPending(t))) {
       t.heraclesFeats = Math.min(12, (t.heraclesFeats || 0) + 1);
-      if (t.hp > 0) {
-        pushStackBuffEffect(wakeEffects, { buffId: 21550, stacks: t.heraclesFeats, tarId: t.id, srcId: 21550, srcServantId: t.id, atkId: actor.id, phase });
-        if (t.heraclesFeats >= 12 && !t.heraclesMaxFired) {
-          t.heraclesMaxFired = true;
-          [101, 105].forEach(p => {
-            gainStat(t, p, 2, { effects: wakeEffects, srcId: 21550, atkId: actor.id, srcServantId: t.id, phase });
-          });
-        }
+      pushStackBuffEffect(wakeEffects, { buffId: 21550, stacks: t.heraclesFeats, tarId: t.id, srcId: 21550, srcServantId: t.id, atkId: actor.id, phase });
+      if (t.heraclesFeats >= 12 && !t.heraclesMaxFired) {
+        t.heraclesMaxFired = true;
+        [101, 105].forEach(p => {
+          gainStat(t, p, 2, { effects: wakeEffects, srcId: 21550, atkId: actor.id, srcServantId: t.id, phase });
+        });
       }
     }
 
@@ -7123,30 +7110,10 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       });
       }
     }
-    // 技能 10208（勇者的激奏）：若使用者攻击时带有护盾值，造成伤害后 50% 几率使目标物防、速度下降 1 级
+    // 技能 10208（勇者的激奏）：若使用者攻击时带有护盾值，造成伤害后 50% 几率使目标物防、速度下降 1 级（R112 迁入 gainStat，技能源 srcType: 3）
     if (cfg.id === 10208 && hadShieldBeforeAtk && (hurt > 0 || shieldHurt > 0) && rnd() < 0.50) {
       [103, 105].forEach(prop => {
-        t.statLevels = t.statLevels || {};
-        const oldLv = t.statLevels[prop] || 0;
-        const newLv = Math.max(-6, Math.min(6, oldLv - 1));
-        const realDelta = newLv - oldLv;
-        t.statLevels[prop] = newLv;
-        const attrName = PROP_ATTR_NAMES[prop];
-        if (attrName) t[attrName] = newLv;
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id,
-          src_servant_id: actor.id,
-          tar_servant_ids: [t.id],
-          src_type: 1,
-          src_id: 10208,
-          id: 10208,
-          effect_phase: phase,
-          change_type: 100000,
-          change_value: [encodeAttrVal(prop, realDelta)],
-          remove_round: 0,
-        });
-        if (realDelta < 0) notifyBehemothOnStatDrop(t, Math.abs(realDelta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
+        gainStat(t, prop, -1, { effects: wakeEffects, srcId: 10208, srcType: 3, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
       });
     }
 
@@ -7206,33 +7173,12 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       });
     }
 
-    // 阿尔忒弥斯（21540 辉光神狩）：生命低于60%时目标物防下降1级
+    // 阿尔忒弥斯（21540 辉光神狩）：生命低于60%时目标物防下降1级（R112 迁入 gainStat）
     if (artemisDefDown && (hurt > 0 || shieldHurt > 0) && isUnitAlive(t)) {
-      t.statLevels = t.statLevels || {};
-      const oldLv = t.statLevels[103] || 0;
-      const newLv = Math.max(-6, Math.min(6, oldLv - 1));
-      const realDelta = newLv - oldLv;
-      t.statLevels[103] = newLv;
-      t.phy_def_lv = newLv;
-      if (realDelta !== 0) {
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id,
-          src_servant_id: actor.id,
-          tar_servant_ids: [t.id],
-          src_type: 1,
-          src_id: 21540,
-          id: PROP_FEATURE_IDS[103], // 20003
-          effect_phase: phase,
-          change_type: 100000,
-          change_value: [encodeAttrVal(103, realDelta, newLv)],
-          remove_round: 0,
-        });
-        if (realDelta < 0) notifyBehemothOnStatDrop(t, Math.abs(realDelta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
-      }
+      gainStat(t, 103, -1, { effects: wakeEffects, srcId: 21540, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
     }
 
-    // 五河琴里（21660 炎魔）：打火系物攻+1且回血10%；打非火物防-1且下次受火伤+25%
+    // 五河琴里（21660 炎魔）：打火系物攻+1且回血10%；打非火物防-1且下次受火伤+25%（R112 迁入 gainStat，kotoriFireVuln 无条件置位）
     if (actor.talent === 21660 && (hurt > 0 || shieldHurt > 0) && isUnitAlive(t)) {
       if (t.nature === 2) {
         gainStat(actor, 101, 1, { effects: wakeEffects, srcId: 21660, atkId: actor.id, srcServantId: actor.id, phase });
@@ -7247,29 +7193,8 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
           });
         }
       } else {
-        t.statLevels = t.statLevels || {};
-        const oldDef = Number(t.statLevels[103]) || 0;
-        const newDef = Math.max(-6, oldDef - 1);
-        const defDelta = newDef - oldDef;
-        t.statLevels[103] = newDef;
-        t.phy_def_lv = newDef;
         t.kotoriFireVuln = 0.25;
-        if (defDelta !== 0) {
-          wakeEffects.push({
-            trigger_count: 0,
-            atk_servant_id: actor.id,
-            src_servant_id: actor.id,
-            tar_servant_ids: [t.id],
-            src_type: 1,
-            src_id: 21660,
-            id: 20003,
-            effect_phase: phase,
-            change_type: 100000,
-            change_value: [encodeAttrVal(103, defDelta)],
-            remove_round: 0,
-          });
-          if (defDelta < 0) notifyBehemothOnStatDrop(t, Math.abs(defDelta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
-        }
+        gainStat(t, 103, -1, { effects: wakeEffects, srcId: 21660, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
       }
     }
 
@@ -7377,32 +7302,10 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       }
     }
 
-    // 白（21820 完全解析）：当自身处于护盾状态时受到攻击，攻击者随机一项攻击下降一级
+    // 白（21820 完全解析）：当自身处于护盾状态时受到攻击，攻击者随机一项攻击下降一级（R112 迁入 gainStat）
     if (t.talent === 21820 && (t.shield > 0 || shieldHurt > 0) && actor && actor.hp > 0) {
       const prop = rnd() < 0.5 ? 101 : 102;
-      actor.statLevels = actor.statLevels || {};
-      const oldLv = actor.statLevels[prop] || 0;
-      const newLv = Math.max(-6, Math.min(6, oldLv - 1));
-      const delta = newLv - oldLv;
-      actor.statLevels[prop] = newLv;
-      const an = PROP_ATTR_NAMES[prop];
-      if (an) actor[an] = newLv;
-      if (delta !== 0) {
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-          src_servant_id: t.id,
-          tar_servant_ids: [actor.id],
-          src_type: 1, // FIGHT_EFF_FEATURE
-          src_id: 21820,
-          id: 21820,
-          effect_phase: phase,
-          change_type: 100000,
-          change_value: [encodeAttrVal(prop, delta, newLv)],
-          remove_round: 0,
-        });
-        if (delta < 0) notifyBehemothOnStatDrop(actor, Math.abs(delta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
-      }
+      gainStat(actor, prop, -1, { effects: wakeEffects, srcId: 21820, srcType: 1, atkId: actor.id, srcServantId: t.id, phase, allUnits, rnd });
     }
 
     // 加塔诺托亚（22450 无法直视者）：每回合敌方第一个攻击持有者的誓灵造成伤害后陷入石化状态，持续到下回合结束
@@ -7435,7 +7338,7 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
         if (actorLv > targetLv && targetLv !== 0) {
           t.statLevels = t.statLevels || {};
           const delta = 0 - targetLv;
-          t.statLevels[p] = 0;
+          t.statLevels[p] = 0; /* R8-allow: reset/transfer (21890 克苏鲁清敌方等级) */
           const an = PROP_ATTR_NAMES[p];
           if (an) t[an] = 0;
           clearedChanges.push(encodeAttrVal(p, delta, 0));
@@ -7468,36 +7371,13 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       }
     }
 
-    // 茉莉安（20550 复仇之魂）：受到伤害使攻击者随机1项属性下降2级
+    // 茉莉安（20550 复仇之魂）：受到伤害使攻击者随机1项属性下降2级（R112 迁入 gainStat；
+    // 注：bc64 CfgTalent[20550] 原文为「总能力>=0 随机3项-1，否则随机2项-1」，留单待后续专项对齐，本组保持 -2 口径不跨组改语义）
     if (t.talent === 20550 && (hurt > 0 || shieldHurt > 0) && actor && actor.hp > 0) {
       const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(rnd() * props.length)];
-      actor.statLevels = actor.statLevels || {};
-      const oldLv = actor.statLevels[p] || 0;
-      const newLv = Math.max(-6, oldLv - 2);
-      const delta = newLv - oldLv;
-      actor.statLevels[p] = newLv;
-      const an = PROP_ATTR_NAMES[p];
-      if (an) actor[an] = newLv;
-      if (delta !== 0) {
-        wakeEffects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id, // 修复：客户端按 curEffData.atk_id 查桶，必须是攻击者（原 t.id）
-          src_servant_id: t.id,
-          tar_servant_ids: [actor.id],
-          src_type: 1,
-          src_id: 20550,
-          id: 20550,
-          effect_phase: phase,
-          change_type: 100000,
-          change_value: [encodeAttrVal(p, delta, newLv)],
-          remove_round: 0,
-        });
-        if (delta < 0) {
-          if (t.side === 0) bumpAchvChallenge(battleState, 28019, Math.abs(delta));
-          notifyBehemothOnStatDrop(actor, Math.abs(delta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
-        }
-      }
+      const real = gainStat(actor, p, -2, { effects: wakeEffects, srcId: 20550, srcType: 1, atkId: actor.id, srcServantId: t.id, phase, allUnits, rnd });
+      if (real < 0 && t.side === 0) bumpAchvChallenge(battleState, 28019, Math.abs(real));
     }
 
     // 雅典娜（21530 百战圣女）：受到伤害消耗1层圣盾，下回合伤害提高50%
@@ -7544,33 +7424,11 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       }
     }
 
-    // 荷鲁斯（20950 抗争之眼）：造成伤害后目标回避与速度下降1级，且受到风属性伤害提升50%持续2回合
+    // 荷鲁斯（20950 抗争之眼）：造成伤害后目标回避与速度下降1级，且受到风属性伤害提升50%持续2回合（R112 迁入 gainStat）
     if (actor.talent === 20950 && (hurt > 0 || shieldHurt > 0) && isUnitAlive(t)) {
       t.windVulnerableRounds = 2;
-      t.statLevels = t.statLevels || {};
       [115, 105].forEach(prop => {
-        const oldLv = t.statLevels[prop] || 0;
-        const newLv = Math.max(-6, oldLv - 1);
-        const delta = newLv - oldLv;
-        t.statLevels[prop] = newLv;
-        const an = PROP_ATTR_NAMES[prop];
-        if (an) t[an] = newLv;
-        if (delta !== 0) {
-          wakeEffects.push({
-            trigger_count: 0,
-            atk_servant_id: actor.id,
-            src_servant_id: actor.id,
-            tar_servant_ids: [t.id],
-            src_type: 1,
-            src_id: 20950,
-            id: 20950,
-            effect_phase: phase,
-            change_type: 100000,
-            change_value: [encodeAttrVal(prop, delta, newLv)],
-            remove_round: 0,
-          });
-          if (delta < 0) notifyBehemothOnStatDrop(t, Math.abs(delta), { effects: wakeEffects, atkId: actor.id, phase, allUnits, rnd });
-        }
+        gainStat(t, prop, -1, { effects: wakeEffects, srcId: 20950, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
       });
     }
 
@@ -7651,9 +7509,10 @@ function _settleSkill(actor, cfg, targets, allUnits, rng, actIndex, battleState)
       }
     }
 
-    // 努阿达（20720 银臂军神）：拳系技能造成克制伤害后50%几率物攻+1
-    if (actor.talent === 20720 && isPunchSkill(cfg.id) && rel === 1 && (hurt > 0 || shieldHurt > 0) && rnd() < 0.50) {
-      gainStat(actor, 101, 1, { effects: wakeEffects, srcId: 20720, atkId: actor.id, srcServantId: actor.id, phase });
+    // 努阿达（20720 银臂的军神，R104）：拳系技能造成克制伤害后 100% 提升自身 1~2 级物攻（rnd=0.0→+1, rnd=0.99→+2）
+    if (actor.talent === 20720 && isPunchSkill(cfg.id) && rel === 1 && (hurt > 0 || shieldHurt > 0) && actor.hp > 0) {
+      const boost = 1 + Math.floor(rnd() * 2);
+      gainStat(actor, 101, boost, { effects: wakeEffects, srcId: 20720, atkId: actor.id, srcServantId: actor.id, phase });
     }
 
     // 亚巴顿（21740 亡之散布者）：击倒敌方誓灵时，将其负面能力等级转移给敌方随机一名存活誓灵
@@ -8884,8 +8743,7 @@ function applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState,
 }
 function _applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState, results) {
   if (results && results.skillFailed) return [];
-  // 117. 多闻天（22290 慧伞）：己方能力等级下降时单次至多下降1级
-  const hasVaisravana = (allUnits || []).some(u => u && u.hp > 0 && u.talent === 22290);
+  // （R112：多闻天 22290 与后土 22670 已统一收口至 gainStat() 出口）
 
   let rule = (cfg && cfg.rule) || getSkillRule(cfg ? cfg.id : 0);
   if (rule && elementExclusiveOf(actor, cfg.id) && elementReplacesBase(actor, cfg.id)) rule = null;
@@ -8932,7 +8790,7 @@ function _applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState
       STANDARD_STAT_PROPS.forEach(p => {
         const oldLv = Number(lv[p]) || 0;
         if (oldLv === 0) return;
-        lv[p] = 0;
+        lv[p] = 0; /* R8-allow: reset/transfer (resetStats 全员归零) */
         const attrName = PROP_ATTR_NAMES[p];
         if (attrName) u[attrName] = 0;
         effects.push({
@@ -9925,6 +9783,33 @@ function _applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState
       });
     }
   }
+  // R110 破釜沉舟（10296）：自身和命中敌方同步随机下降同一项防御等级（对手 MISS 时自身仍付出降防代价，同 target:'self' 口径）
+  if (rule.bothSameRandomDefDown) {
+    const defProp = rnd() < 0.5 ? 103 : 104;
+    const delta = rule.bothSameRandomDefDown.delta != null ? Number(rule.bothSameRandomDefDown.delta) : -1;
+    if (actor && actor.hp > 0) {
+      gainStat(actor, defProp, delta, { effects, srcId: cfg.id, srcType: 3, atkId: actor.id, srcServantId: actor.id, phase });
+    }
+    (targets || []).forEach(tar => {
+      if (isUnitAlive(tar)) {
+        gainStat(tar, defProp, delta, { effects, srcId: cfg.id, srcType: 3, atkId: actor.id, srcServantId: actor.id, phase });
+      }
+    });
+  }
+  // R108 英雄之拳（10223）：造成伤害后，使用者每存在 1 次【功绩】，10% 几率提升 1 级物攻（全仓统一 < 边界）
+  if (rule.heroFistPerFeat && actor && actor.hp > 0) {
+    const dealtAny = Array.isArray(results) && results.some(r => (Number(r.hurt) || 0) > 0 || (Number(r.shield_hurt) || 0) > 0);
+    const feats = Number(actor.heraclesFeats) || 0;
+    if (dealtAny && feats > 0) {
+      const hf = rule.heroFistPerFeat;
+      const chance = Math.min(100, feats * (Number(hf.chancePerStack) || 10) * skillChanceMul(actor));
+      if (rnd() * 100 < chance) {
+        gainStat(actor, hf.prop || 101, hf.delta || 1, {
+          effects, srcId: cfg.id, srcType: 3, atkId: actor.id, srcServantId: actor.id, phase,
+        });
+      }
+    }
+  }
   if (rule.magicBarrier) {
     const mb = rule.magicBarrier;
     (allUnits || []).filter(a => a && a.hp > 0 && a.side === actor.side).forEach(a => {
@@ -9970,11 +9855,7 @@ function _applySkillEffects(actor, cfg, targets, allUnits, actIndex, battleState
           const curLv = (tar.statLevels && tar.statLevels[prop]) || 0;
           delta = Math.max(0, 6 - curLv);
         }
-        // 后土（22670 土正）：在场时，己方土系誓灵不会受到等级下降的影响
-        if (delta < 0 && natureOf(tar.type) === 4 && (allUnits || []).some(u => u && u.hp > 0 && u.side === tar.side && u.talent === 22670)) {
-          delta = 0;
-        }
-        // 大吉祥天（22270 宝莲）额外 +1 级已统一收口到 gainStat() 出口（避免此处与 gainStat 双加）
+        // R112：后土（22670 土正）与大吉祥天（22270 宝莲）已统一收口到 gainStat() 出口
         if (delta === 0) return;
         // 统一出口：免疫（statDownImmune/shieldImmune/defLock/noPositive）、debuffDouble、
         // 反转（20200）、±6 钳制、100000 事件，全部在 gainStat 内一处生效。
@@ -11382,7 +11263,7 @@ function _settleRoundEndTicks(units, battleState) {
     });
   });
 
-  // 哈斯塔（22440 黄衣之王）：哈斯塔在场时持有黄印的誓灵回合结束时己方能力提升一级/敌方下降二级
+  // 哈斯塔（22440 黄衣之王）：哈斯塔在场时持有黄印的誓灵回合结束时己方能力提升一级/敌方下降二级（R112 迁入 gainStat）
   const hasturList = (units || []).filter(u => u && u.hp > 0 && u.talent === 22440);
   if (hasturList.length > 0) {
     hasturList.forEach(hastur => {
@@ -11391,30 +11272,7 @@ function _settleRoundEndTicks(units, battleState) {
         const props = STANDARD_STAT_PROPS;
         const isAlly = (tar.side === hastur.side);
         const p = props[Math.floor(Math.random() * props.length)];
-        tar.statLevels = tar.statLevels || {};
-        const oldLv = tar.statLevels[p] || 0;
-        const delta = isAlly ? 1 : -2;
-        const newLv = Math.max(-6, Math.min(6, oldLv + delta));
-        const realDelta = newLv - oldLv;
-        tar.statLevels[p] = newLv;
-        const attrName = PROP_ATTR_NAMES[p];
-        if (attrName) tar[attrName] = newLv;
-        if (realDelta !== 0) {
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: hastur.id,
-            src_servant_id: hastur.id,
-            tar_servant_ids: [tar.id],
-            src_type: 1, // FIGHT_EFF_FEATURE
-            src_id: 22440,
-            id: isAlly ? 20000 : 20001,
-            effect_phase: 7, // TRIGGER_TIME_AFTER_ROUND
-            change_type: 100000,
-            change_value: [encodeAttrVal(p, realDelta, newLv)],
-            remove_round: 0,
-          });
-          if (realDelta < 0) notifyBehemothOnStatDrop(tar, Math.abs(realDelta), { effects, atkId: hastur.id, phase: 7, allUnits: units, rnd });
-        }
+        gainStat(tar, p, isAlly ? 1 : -2, { effects, srcId: 22440, srcType: 1, atkId: hastur.id, srcServantId: hastur.id, phase: 7, allUnits: units, rnd });
       });
     });
   }
@@ -11462,37 +11320,10 @@ function _settleRoundEndTicks(units, battleState) {
       const targetFoe = (foeSameLane.length > 0 ? foeSameLane : enemies)
         .sort((a, b) => Math.abs((a.pos && a.pos[0]) || 0) - Math.abs((b.pos && b.pos[0]) || 0))[0];
       if (targetFoe) {
-        const changes = [];
-        let balorDropSteps = 0;
+        // R112 巴罗尔（22170）迁入 gainStat
         [103, 104].forEach(p => {
-          targetFoe.statLevels = targetFoe.statLevels || {};
-          const oldLv = targetFoe.statLevels[p] || 0;
-          const newLv = Math.max(-6, oldLv - 1);
-          const delta = newLv - oldLv;
-          targetFoe.statLevels[p] = newLv;
-          const an = PROP_ATTR_NAMES[p];
-          if (an) targetFoe[an] = newLv;
-          if (delta !== 0) {
-            changes.push(encodeAttrVal(p, delta, newLv));
-            if (delta < 0) balorDropSteps += Math.abs(delta);
-          }
+          gainStat(targetFoe, p, -1, { effects, srcId: 22170, srcType: 1, atkId: balor.id, srcServantId: balor.id, phase: 7, allUnits: units, rnd });
         });
-        if (changes.length > 0) {
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: balor.id,
-            src_servant_id: balor.id,
-            tar_servant_ids: [targetFoe.id],
-            src_type: 1,
-            src_id: 22170,
-            id: 22170,
-            effect_phase: 7,
-            change_type: 100000,
-            change_value: changes,
-            remove_round: 0,
-          });
-          if (balorDropSteps > 0) notifyBehemothOnStatDrop(targetFoe, balorDropSteps, { effects, atkId: balor.id, phase: 7, allUnits: units, rnd });
-        }
       }
     }
   });
@@ -11779,7 +11610,7 @@ function _settleRoundEndTicks(units, battleState) {
       const lv = (u.statLevels && u.statLevels[p]) || 0;
       if (lv < 0) {
         clearedCount += Math.abs(lv);
-        u.statLevels[p] = 0;
+        u.statLevels[p] = 0; /* R8-allow: reset/transfer (21870 高朱蒙清自身负级) */
         const aN = PROP_ATTR_NAMES[p];
         if (aN) u[aN] = 0;
         changes.push(encodeAttrVal(p, Math.abs(lv), 0));
@@ -12023,19 +11854,25 @@ function _settleRoundEndTicks(units, battleState) {
     if (!u || u.hp <= 0) return;
 
     // 90. 白羊座（21070 粗心的金羊）：回合末提升随机1名敌人1级负能力，己方随机2名提升1~2级该能力
+    // 90. 白羊座（21070 粗心的金羊，R111）：每回合结束时提升随机一名敌人 1 级等级为负的能力，己方随机两名誓灵提升 1~2 级该能力等级
     if (u.talent === 21070) {
-      const foes = (units || []).filter(f => f && f.hp > 0 && f.side !== u.side);
-      if (foes.length > 0) {
-        const tar = foes[Math.floor(Math.random() * foes.length)];
-        const props = STANDARD_STAT_PROPS;
-        const p = props[Math.floor(Math.random() * props.length)];
-        gainStat(tar, p, -1, { effects, srcId: 21070, atkId: u.id, srcServantId: u.id, phase: 7 });
-        const allies = (units || []).filter(a => a && a.hp > 0 && a.side === u.side);
-        const chosen = allies.slice().sort(() => Math.random() - 0.5).slice(0, 2);
-        chosen.forEach(a => {
+      const negFoes = (units || []).filter(f =>
+        f && f.hp > 0 && f.side !== u.side
+        && STANDARD_STAT_PROPS.some(p => Number(f.statLevels && f.statLevels[p]) < 0)
+      );
+      if (negFoes.length > 0) {
+        const tar = negFoes[Math.floor(Math.random() * negFoes.length)];
+        const negProps = STANDARD_STAT_PROPS.filter(p => Number(tar.statLevels && tar.statLevels[p]) < 0);
+        const p = negProps[Math.floor(Math.random() * negProps.length)];
+        gainStat(tar, p, 1, { effects, srcId: 21070, atkId: u.id, srcServantId: u.id, phase: 7 });
+        // 无偏不放回随机抽取至多 2 名己方存活誓灵（含白羊座自身）
+        const allyPool = (units || []).filter(a => a && a.hp > 0 && a.side === u.side);
+        const pickCnt = Math.min(2, allyPool.length);
+        for (let i = 0; i < pickCnt; i++) {
+          const ally = allyPool.splice(Math.floor(Math.random() * allyPool.length), 1)[0];
           const boost = 1 + Math.floor(Math.random() * 2);
-          gainStat(a, p, boost, { effects, srcId: 21070, atkId: u.id, srcServantId: u.id, phase: 7 });
-        });
+          gainStat(ally, p, boost, { effects, srcId: 21070, atkId: u.id, srcServantId: u.id, phase: 7 });
+        }
       }
     }
 
@@ -12059,10 +11896,25 @@ function _settleRoundEndTicks(units, battleState) {
       u.haiRoundStartHp = u.hp;
     }
 
-    // 水瓶座增伤持续回合递减
+    // 水瓶座增伤持续回合递减（R109：归零成对摘除 CfgBuff[21050] 神侍之奉）
     if (u.aquariusRounds > 0) {
       u.aquariusRounds--;
-      if (u.aquariusRounds <= 0) u.aquariusDmgBonus = 0;
+      if (u.aquariusRounds <= 0) {
+        u.aquariusDmgBonus = 0;
+        effects.push({
+          trigger_count: 0,
+          atk_servant_id: u.id,
+          src_servant_id: u.id,
+          tar_servant_ids: [u.id],
+          src_type: 1,
+          src_id: 60120,
+          id: 60120,
+          effect_phase: 7,
+          change_type: 300020,
+          change_value: [21050],
+          remove_round: 0,
+        });
+      }
     }
     // 小舟酱增伤每回合重掷（回合初处理）
   });
@@ -12306,33 +12158,11 @@ function _settleRoundEndTicks(units, battleState) {
       });
     }
 
-    // 45. 玉藻前（20650 杀生石）：被感染者每回合结束时随机1项能力下降1级
+    // 45. 玉藻前（20650 杀生石）：被感染者每回合结束时随机1项能力下降1级（R112 迁入 gainStat）
     if (u.infectedByTamamo) {
       const props = STANDARD_STAT_PROPS;
       const p = props[Math.floor(Math.random() * props.length)];
-      u.statLevels = u.statLevels || {};
-      const oldLv = u.statLevels[p] || 0;
-      const newLv = Math.max(-6, oldLv - 1);
-      const delta = newLv - oldLv;
-      u.statLevels[p] = newLv;
-      const an = PROP_ATTR_NAMES[p];
-      if (an) u[an] = newLv;
-      if (delta < 0) {
-        effects.push({
-          trigger_count: 0,
-          atk_servant_id: u.id,
-          src_servant_id: u.id,
-          tar_servant_ids: [u.id],
-          src_type: 1,
-          src_id: 20650,
-          id: PROP_FEATURE_IDS[p] || 20001,
-          effect_phase: 7,
-          change_type: 100000,
-          change_value: [encodeAttrVal(p, delta, newLv)],
-          remove_round: 0,
-        });
-        notifyBehemothOnStatDrop(u, Math.abs(delta), { effects, atkId: u.id, phase: 7, allUnits: units, rnd });
-      }
+      gainStat(u, p, -1, { effects, srcId: 20650, srcType: 1, atkId: u.id, srcServantId: u.id, phase: 7, allUnits: units, rnd });
     }
 
     // 47. 诗寇蒂（20860 命运·未来）：下回合结束时对敌方全体造成上回合自身伤害18%的伤害
@@ -12367,36 +12197,14 @@ function _settleRoundEndTicks(units, battleState) {
       }
     }
 
-    // 60. 八上比卖（22620 侧室的幽怨）：回合末消耗2层哀叹并降低随机1级攻击等级
+    // 60. 八上比卖（22620 侧室的幽怨）：回合末消耗2层哀叹并降低随机1级攻击等级（R112 迁入 gainStat）
     if (u.talent === 22620) {
       const foes = (units || []).filter(f => f && f.hp > 0 && f.side !== u.side && (f.lamentStacks || 0) >= 2);
       foes.forEach(f => {
         f.lamentStacks -= 2;
         pushStackBuffEffect(effects, { buffId: 22620, stacks: Math.min(10, f.lamentStacks), tarId: f.id, srcId: 22620, srcServantId: u.id, atkId: u.id, phase: 7 });
         const p = Math.random() < 0.5 ? 101 : 102;
-        f.statLevels = f.statLevels || {};
-        const oldLv = f.statLevels[p] || 0;
-        const newLv = Math.max(-6, oldLv - 1);
-        const delta = newLv - oldLv;
-        f.statLevels[p] = newLv;
-        const an = PROP_ATTR_NAMES[p];
-        if (an) f[an] = newLv;
-        if (delta < 0) {
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: u.id,
-            src_servant_id: u.id,
-            tar_servant_ids: [f.id],
-            src_type: 1,
-            src_id: 22620,
-            id: 22620,
-            effect_phase: 7,
-            change_type: 100000,
-            change_value: [encodeAttrVal(p, delta, newLv)],
-            remove_round: 0,
-          });
-          notifyBehemothOnStatDrop(f, Math.abs(delta), { effects, atkId: u.id, phase: 7, allUnits: units, rnd });
-        }
+        gainStat(f, p, -1, { effects, srcId: 22620, srcType: 1, atkId: u.id, srcServantId: u.id, phase: 7, allUnits: units, rnd });
       });
     }
 
@@ -12781,34 +12589,12 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
     });
   }
 
-  // 喀戎（20600 全知的贤者）：造成克制伤害后使目标随机1项防御下降1级
+  // 喀戎（20600 全知的贤者）：造成克制伤害后使目标随机1项防御下降1级（R112 迁入 gainStat）
   if (actor.talent === 20600) {
     (targets || []).forEach(tar => {
       if (isUnitAlive(tar) && tar.side !== actor.side && natureRelate(cfg.nature, tar.nature) === 1) {
         const prop = rnd() < 0.5 ? 103 : 104;
-        tar.statLevels = tar.statLevels || {};
-        const oldLv = tar.statLevels[prop] || 0;
-        const newLv = Math.max(-6, oldLv - 1);
-        const delta = newLv - oldLv;
-        tar.statLevels[prop] = newLv;
-        const an = PROP_ATTR_NAMES[prop];
-        if (an) tar[an] = newLv;
-        if (delta < 0) {
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: actor.id,
-            src_servant_id: actor.id,
-            tar_servant_ids: [tar.id],
-            src_type: 1,
-            src_id: 20600,
-            id: 20600,
-            effect_phase: phase,
-            change_type: 100000,
-            change_value: [encodeAttrVal(prop, delta, newLv)],
-            remove_round: 0,
-          });
-          notifyBehemothOnStatDrop(tar, Math.abs(delta), { effects, atkId: actor.id, phase, allUnits, rnd });
-        }
+        gainStat(tar, prop, -1, { effects, srcId: 20600, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
       }
     });
   }
@@ -12892,29 +12678,7 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
       });
     } else {
       const prop = rnd() < 0.5 ? 103 : 104;
-      actor.statLevels = actor.statLevels || {};
-      const oldLv = actor.statLevels[prop] || 0;
-      const newLv = Math.max(-6, oldLv - 1);
-      const delta = newLv - oldLv;
-      actor.statLevels[prop] = newLv;
-      const an = PROP_ATTR_NAMES[prop];
-      if (an) actor[an] = newLv;
-      if (delta < 0) {
-        effects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id,
-          src_servant_id: actor.id,
-          tar_servant_ids: [actor.id],
-          src_type: 1,
-          src_id: 22980,
-          id: 22980,
-          effect_phase: phase,
-          change_type: 100000,
-          change_value: [encodeAttrVal(prop, delta, newLv)],
-          remove_round: 0,
-        });
-        notifyBehemothOnStatDrop(actor, Math.abs(delta), { effects, atkId: actor.id, phase, allUnits, rnd });
-      }
+      gainStat(actor, prop, -1, { effects, srcId: 22980, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
     }
   }
 
@@ -12962,35 +12726,14 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
 
   // 25. 贝希摩斯（20670 吞噬之心，R95）：已重构为事件驱动 notifyBehemothOnStatDrop（覆盖 gainStat 与全部 23 处直写降能点）
 
-  // 29. 阿斯特赖亚（21560 正义星辰）：对能力等级为正的目标造成伤害后，使其随机1项正向能力下降2级
+  // 29. 阿斯特赖亚（21560 正义星辰）：对能力等级为正的目标造成伤害后，使其随机1项正向能力下降2级（R112 迁入 gainStat）
   if (actor.talent === 21560) {
     (targets || []).forEach(tar => {
       if (isUnitAlive(tar) && tar.side !== actor.side && tar.statLevels) {
-        const posProps = Object.keys(tar.statLevels).filter(k => tar.statLevels[k] > 0);
+        const posProps = STANDARD_STAT_PROPS.filter(k => (tar.statLevels[k] || 0) > 0);
         if (posProps.length > 0) {
           const p = Number(posProps[Math.floor(rnd() * posProps.length)]);
-          const oldLv = tar.statLevels[p] || 0;
-          const newLv = Math.max(-6, oldLv - 2);
-          const delta = newLv - oldLv;
-          tar.statLevels[p] = newLv;
-          const an = PROP_ATTR_NAMES[p];
-          if (an) tar[an] = newLv;
-          if (delta < 0) {
-            effects.push({
-              trigger_count: 0,
-              atk_servant_id: actor.id,
-              src_servant_id: actor.id,
-              tar_servant_ids: [tar.id],
-              src_type: 1,
-              src_id: 21560,
-              id: 21560,
-              effect_phase: phase,
-              change_type: 100000,
-              change_value: [encodeAttrVal(p, delta, newLv)],
-              remove_round: 0,
-            });
-            notifyBehemothOnStatDrop(tar, Math.abs(delta), { effects, atkId: actor.id, phase, allUnits, rnd });
-          }
+          gainStat(tar, p, -2, { effects, srcId: 21560, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
         }
       }
     });
@@ -13132,14 +12875,33 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
     }
   }
 
-  // 88. 水瓶座（21050 神侍）：水系辅助技能使目标回血10%且增伤15%持续2回合；风系技能己方随机1名速度+1
+  // 88. 水瓶座（21050 神侍，R109）：水系辅助技能（排除天气技 4001）使目标回血 10%（走乘区/偷疗/满血守卫 + 2105011 act=20015）
+  // 且增伤 15% 持续 2 回合（推 CfgBuff[21050] 详情面板状态，id=2105012；头顶栏 SceneUnitHeadItem.lua:145 按 icon~=nil 跳过，零空框）；
+  // 风系技能己方随机 1 名速度 +1
   if (actor.talent === 21050) {
-    if (Number(cfg.nature) === 1 && Number(cfg.type) === 3 && !(Number(cfg.power) > 0)) {
+    if (Number(cfg.nature) === 1 && Number(cfg.type) === 3 && !(Number(cfg.power) > 0) && Number(cfg.effType) !== 4001) {
       (targets || []).forEach(tar => {
         if (tar && tar.hp > 0 && tar.side === actor.side) {
-          const heal = Math.max(1, Math.round(tar.maxHp * 0.10));
-          const after = Math.min(tar.maxHp, tar.hp + heal);
-          tar.hp = after;
+          const baseHeal = Math.max(1, Math.round(tar.maxHp * 0.10));
+          const mul = healReceivedMul(tar, allUnits) * healDealtMul(actor);
+          const want = mul > 0 ? Math.max(1, Math.round(baseHeal * mul)) : 0;
+          const res = want > 0 ? applyHealWithSteal(tar, want, allUnits) : { receiver: tar, real: 0 };
+          if (res.real > 0) {
+            effects.push({
+              trigger_count: 0,
+              atk_servant_id: actor.id, // R2：非 phase=7 严禁使用 res.receiver.id
+              src_servant_id: actor.id,
+              tar_servant_ids: [res.receiver.id],
+              src_type: 1,
+              src_id: 21050,
+              id: 2105011, // FightFeature[2105011] act=20015
+              effect_phase: phase,
+              change_type: 200000,
+              change_value: [res.real],
+              remove_round: 0,
+            });
+          }
+          // 无论满血与否，均赋予 15% 增伤 2 回合并同步 CfgBuff[21050]（神侍之奉）
           tar.aquariusDmgBonus = 0.15;
           tar.aquariusRounds = 2;
           effects.push({
@@ -13149,11 +12911,11 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
             tar_servant_ids: [tar.id],
             src_type: 1,
             src_id: 21050,
-            id: 21050,
+            id: 2105012, // FightFeature[2105012] 静默 Buff 通道
             effect_phase: phase,
-            change_type: 200000,
-            change_value: [heal],
-            remove_round: 0,
+            change_type: 300019,
+            change_value: [encodeBuffVal(21050, 1)],
+            remove_round: 2,
           });
         }
       });
@@ -13397,7 +13159,7 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
           const oldLv = foe.statLevels[p] || 0;
           const newLv = 0;
           const delta = newLv - oldLv;
-          foe.statLevels[p] = newLv;
+          foe.statLevels[p] = newLv; /* R8-allow: reset/transfer (23080 拉克西丝清敌方随机能力) */
           const an = PROP_ATTR_NAMES[p];
           if (an) foe[an] = newLv;
           if (delta !== 0) {
@@ -13433,7 +13195,7 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
     });
   }
 
-  // 1. 月读「月之蚀」（20730）：我方使用暗系技能后，敌方随机1名誓灵随机1项能力下降1级
+  // 1. 月读「月之蚀」（20730）：我方使用暗系技能后，敌方随机1名誓灵随机1项能力下降1级（R112 迁入 gainStat）
   if (cfg.nature === 6) {
     const tsukuyomis = (allUnits || []).filter(u => u && u.hp > 0 && u.side === actor.side && u.talent === 20730);
     tsukuyomis.forEach(tsu => {
@@ -13442,31 +13204,8 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
         const tar = foes[Math.floor(rnd() * foes.length)];
         const props = STANDARD_STAT_PROPS;
         const prop = props[Math.floor(rnd() * props.length)];
-        tar.statLevels = tar.statLevels || {};
-        const oldLv = tar.statLevels[prop] || 0;
-        const newLv = Math.max(-6, Math.min(6, oldLv - 1));
-        const realDelta = newLv - oldLv;
-        tar.statLevels[prop] = newLv;
-        const attrName = PROP_ATTR_NAMES[prop];
-        if (attrName) tar[attrName] = newLv;
-
-        effects.push({
-          trigger_count: 0,
-          atk_servant_id: actor.id,
-          src_servant_id: tsu.id,
-          tar_servant_ids: [tar.id],
-          src_type: 1, // FIGHT_EFF_FEATURE
-          src_id: 20730,
-          id: 20730,
-          effect_phase: phase,
-          change_type: 100000, // FIGHT_EFF_CHANGE_TYPE_ATTR
-          change_value: [encodeAttrVal(prop, realDelta)],
-          remove_round: 0,
-        });
-        if (realDelta < 0) {
-          if (tsu.side === 0) bumpAchvChallenge(battleState, 28025, Math.abs(realDelta));
-          notifyBehemothOnStatDrop(tar, Math.abs(realDelta), { effects, atkId: actor.id, phase, allUnits, rnd });
-        }
+        const real = gainStat(tar, prop, -1, { effects, srcId: 20730, srcType: 1, atkId: actor.id, srcServantId: tsu.id, phase, allUnits, rnd });
+        if (real < 0 && tsu.side === 0) bumpAchvChallenge(battleState, 28025, Math.abs(real));
       }
     });
   }
@@ -13506,38 +13245,15 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
     });
   }
 
-  // 3. 洛基「邪神业火」（20010）：自身使用火属性技能对目标产生伤害时，目标物防、魔防下降1级
+  // 3. 洛基「邪神业火」（20010）：自身使用火属性技能对目标产生伤害时，目标物防、魔防下降1级（R112 迁入 gainStat）
   if (actor.talent === 20010 && cfg.nature === 2 && Array.isArray(results)) {
     const damagedTargets = results.filter(r => r.hurt > 0);
     damagedTargets.forEach(r => {
       const tar = (allUnits || []).find(u => isUnitAlive(u) && u.id === r.target && u.side !== actor.side);
       if (tar) {
         [103, 104].forEach(prop => {
-          tar.statLevels = tar.statLevels || {};
-          const oldLv = tar.statLevels[prop] || 0;
-          const newLv = Math.max(-6, Math.min(6, oldLv - 1));
-          const realDelta = newLv - oldLv;
-          tar.statLevels[prop] = newLv;
-          const attrName = PROP_ATTR_NAMES[prop];
-          if (attrName) tar[attrName] = newLv;
-
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: actor.id,
-            src_servant_id: actor.id,
-            tar_servant_ids: [tar.id],
-            src_type: 1, // FIGHT_EFF_FEATURE
-            src_id: 20010,
-            id: 20010,
-            effect_phase: phase,
-            change_type: 100000,
-            change_value: [encodeAttrVal(prop, realDelta)],
-            remove_round: 0,
-          });
-          if (realDelta < 0) {
-            if (actor.side === 0) bumpAchvChallenge(battleState, 28017, Math.abs(realDelta));
-            notifyBehemothOnStatDrop(tar, Math.abs(realDelta), { effects, atkId: actor.id, phase, allUnits, rnd });
-          }
+          const real = gainStat(tar, prop, -1, { effects, srcId: 20010, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
+          if (real < 0 && actor.side === 0) bumpAchvChallenge(battleState, 28017, Math.abs(real));
         });
       }
     });
@@ -13633,52 +13349,23 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
     });
   }
 
-  // 7. 路西法「傲慢之罪」（22540）：对生命值低于 50% 的目标造成伤害后，目标随机 2 项能力等级下降 1 级
+  // 7. 路西法「傲慢之罪」（22540）：对生命值低于 50% 的目标造成伤害后，目标随机 2 项能力等级下降 1 级（R112 迁入 gainStat）
   if (actor.talent === 22540 && Array.isArray(results)) {
     results.forEach(r => {
       if (Number(r.hurt) > 0 || Number(r.shield_hurt) > 0) {
         const tar = (allUnits || []).find(u => isUnitAlive(u) && u.id === r.target && u.side !== actor.side);
         if (tar && ((tar.hp / tar.maxHp) < 0.5 || actor.arroganceBoth)) {
-          const props = STANDARD_STAT_PROPS;
-          const shuffled = props.slice().sort(() => rnd() - 0.5);
-          const picked = shuffled.slice(0, 2);
-          const changeVals = [];
-          let luciDropSteps = 0;
-          picked.forEach(p => {
-            tar.statLevels = tar.statLevels || {};
-            const oldLv = tar.statLevels[p] || 0;
-            const newLv = Math.max(-6, Math.min(6, oldLv - 1));
-            const realDelta = newLv - oldLv;
-            tar.statLevels[p] = newLv;
-            const attrName = PROP_ATTR_NAMES[p];
-            if (attrName) tar[attrName] = newLv;
-            if (realDelta !== 0) {
-              changeVals.push(encodeAttrVal(p, realDelta, newLv));
-              if (realDelta < 0) luciDropSteps += Math.abs(realDelta);
-            }
-          });
-          if (changeVals.length > 0) {
-            effects.push({
-              trigger_count: 0,
-              atk_servant_id: actor.id,
-              src_servant_id: actor.id,
-              tar_servant_ids: [tar.id],
-              src_type: 1,
-              src_id: 22540,
-              id: 22540,
-              effect_phase: phase,
-              change_type: 100000,
-              change_value: changeVals,
-              remove_round: 0,
-            });
-            if (luciDropSteps > 0) notifyBehemothOnStatDrop(tar, luciDropSteps, { effects, atkId: actor.id, phase, allUnits, rnd });
+          const pool = STANDARD_STAT_PROPS.slice();
+          for (let k = 0; k < 2 && pool.length > 0; k++) {
+            const p = pool.splice(Math.floor(rnd() * pool.length), 1)[0];
+            gainStat(tar, p, -1, { effects, srcId: 22540, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
           }
         }
       }
     });
   }
 
-  // 8. 爱丽丝「红桃杀手」（22750）：攻击造成伤害后目标叠加 1 层红桃印记；达到 3 层时目标全能力下降 2 级且自身睡眠
+  // 8. 爱丽丝「红桃杀手」（22750）：攻击造成伤害后目标叠加 1 层红桃印记；达到 3 层时目标全能力下降 2 级且自身睡眠（R112 迁入 gainStat）
   if (actor.talent === 22750 && Array.isArray(results)) {
     results.forEach(r => {
       if (Number(r.hurt) > 0 || Number(r.shield_hurt) > 0) {
@@ -13688,38 +13375,9 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
           if (tar.hearts >= 3) {
             tar.hearts = 0;
             pushStackBuffEffect(effects, { buffId: 22750, stacks: 0, tarId: tar.id, srcId: 22750, srcServantId: actor.id, atkId: actor.id, phase });
-            const allProps = STANDARD_STAT_PROPS;
-            const changeVals = [];
-            let aliceDropSteps = 0;
-            allProps.forEach(p => {
-              tar.statLevels = tar.statLevels || {};
-              const oldLv = tar.statLevels[p] || 0;
-              const newLv = Math.max(-6, Math.min(6, oldLv - 2));
-              const realDelta = newLv - oldLv;
-              tar.statLevels[p] = newLv;
-              const attrName = PROP_ATTR_NAMES[p];
-              if (attrName) tar[attrName] = newLv;
-              if (realDelta !== 0) {
-                changeVals.push(encodeAttrVal(p, realDelta, newLv));
-                if (realDelta < 0) aliceDropSteps += Math.abs(realDelta);
-              }
+            STANDARD_STAT_PROPS.forEach(p => {
+              gainStat(tar, p, -2, { effects, srcId: 22750, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
             });
-            if (changeVals.length > 0) {
-              effects.push({
-                trigger_count: 0,
-                atk_servant_id: actor.id,
-                src_servant_id: actor.id,
-                tar_servant_ids: [tar.id],
-                src_type: 1,
-                src_id: 22750,
-                id: 22750,
-                effect_phase: phase,
-                change_type: 100000,
-                change_value: changeVals,
-                remove_round: 0,
-              });
-              if (aliceDropSteps > 0) notifyBehemothOnStatDrop(tar, aliceDropSteps, { effects, atkId: actor.id, phase, allUnits, rnd });
-            }
             if (actor.hp > 0) {
               actor.buffs = actor.buffs || {};
               actor.buffs[BUFF_IDS.SLEEP] = { level: 1, duration: 3 };
@@ -13755,7 +13413,7 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
         if (curLv > 0) {
           const give = Math.floor(curLv / 2);
           if (give > 0) {
-            actor.statLevels[prop] = curLv - give;
+            actor.statLevels[prop] = curLv - give; /* R8-allow: reset/transfer (23050 阿波罗攻击分配队友) */
             const aName = PROP_ATTR_NAMES[prop];
             if (aName) actor[aName] = curLv - give;
             effects.push({
@@ -13994,28 +13652,9 @@ function _checkTalentsAfterSkill(actor, cfg, targets, results, allUnits, actInde
             (Math.abs(u.pos[0] - mainTar.pos[0]) + Math.abs(u.pos[1] - mainTar.pos[1]) <= 1));
           let totalSpeedDrops = 0;
           affected.forEach(tar => {
-            tar.statLevels = tar.statLevels || {};
-            const oldSpd = tar.statLevels[105] || 0;
-            const newSpd = Math.max(-6, oldSpd - 1);
-            if (newSpd < oldSpd) {
-              tar.statLevels[105] = newSpd;
-              tar.speed_lv = newSpd;
-              totalSpeedDrops++;
-              effects.push({
-                trigger_count: 0,
-                atk_servant_id: actor.id,
-                src_servant_id: actor.id,
-                tar_servant_ids: [tar.id],
-                src_type: 1,
-                src_id: 21690,
-                id: 20005, // 速度下降
-                effect_phase: phase,
-                change_type: 100000,
-                change_value: [encodeAttrVal(105, -1, newSpd)],
-                remove_round: 0,
-              });
-              notifyBehemothOnStatDrop(tar, oldSpd - newSpd, { effects, atkId: actor.id, phase, allUnits, rnd });
-            }
+            // R112 四糸乃（21690）迁入 gainStat：仅按真实下降级数累加 yoshinoSpeedDrops
+            const real = gainStat(tar, 105, -1, { effects, srcId: 21690, srcType: 1, atkId: actor.id, srcServantId: actor.id, phase, allUnits, rnd });
+            if (real < 0) totalSpeedDrops += Math.abs(real);
           });
           if (totalSpeedDrops > 0) {
             actor.yoshinoSpeedDrops = (actor.yoshinoSpeedDrops || 0) + totalSpeedDrops;
@@ -14510,8 +14149,13 @@ function settleRoundStartTalents(units, round, actIndex, battleState) {
   return withActiveUnits(units, () => _settleRoundStartTalents(units, round, actIndex, battleState));
 }
 function _settleRoundStartTalents(units, round, actIndex, battleState) {
+  // 兼容 3 参 (units, round, battleState) 与 2 参 (units, battleState)；先判 3 参防对象误判
   if (typeof actIndex === 'object' && actIndex !== null && battleState === undefined) {
     battleState = actIndex;
+    actIndex = 0;
+  } else if (typeof round === 'object' && round !== null && actIndex === undefined && battleState === undefined) {
+    battleState = round;
+    round = Number(battleState.round) || 1;
     actIndex = 0;
   }
   actIndex = Number(actIndex) || 0;
@@ -14642,35 +14286,16 @@ function _settleRoundStartTalents(units, round, actIndex, battleState) {
       }
     }
 
-    // 夜刀神十香（21680 公主）：回合开始时敌方随机 1 名誓灵物防下降 1 级，回合结束时恢复
+    // 夜刀神十香（21680 公主）：回合开始时敌方随机 1 名誓灵物防下降 1 级，回合结束时恢复（R112 迁入 gainStat）
     if (u.talent === 21680) {
       const foes = (units || []).filter(x => x && x.hp > 0 && x.side !== u.side);
       if (foes.length > 0) {
         const rnd = Math.random;
         const tar = foes[Math.floor(rnd() * foes.length)];
-        tar.statLevels = tar.statLevels || {};
-        const oldLv = tar.statLevels[103] || 0;
-        const newLv = Math.max(-6, oldLv - 1);
-        const realDelta = newLv - oldLv;
-        tar.statLevels[103] = newLv;
-        tar.phy_def_lv = newLv;
-        tar.tohkaDefLowered = true;
-        tar.tohkaTargeted = true;
-        if (realDelta !== 0) {
-          effects.push({
-            trigger_count: 0,
-            atk_servant_id: u.id,
-            src_servant_id: u.id,
-            tar_servant_ids: [tar.id],
-            src_type: 1, // FIGHT_EFF_FEATURE
-            src_id: 21680,
-            id: 20003, // 物防下降
-            effect_phase: 8, // TRIGGER_TIME_BEFORE_ALL_ATTACK
-            change_type: 100000,
-            change_value: [encodeAttrVal(103, realDelta, newLv)],
-            remove_round: 0,
-          });
-          if (realDelta < 0) notifyBehemothOnStatDrop(tar, Math.abs(realDelta), { effects, atkId: u.id, phase: 8, allUnits: units, rnd });
+        const real = gainStat(tar, 103, -1, { effects, srcId: 21680, srcType: 1, atkId: u.id, srcServantId: u.id, phase: 8, allUnits: units, rnd });
+        if (real < 0) {
+          tar.tohkaDefLowered = true;
+          tar.tohkaTargeted = true;
         }
       }
     }
@@ -15063,6 +14688,109 @@ function isUnitAlive(u) {
   return !!(u && (u.hp > 0 || (Array.isArray(u.hpList) && u.hpList.length > 0)));
 }
 
+// R107：午（22050 驹光过隙）与青龙（23270 苍之疾走）五战线统一入场补播辅助
+// 统一门控：!(u.enteringRound != null && Number(u.enteringRound) === curRound)（兼容自律派遣 round=1 与替补次合补播）
+function runPendingEntranceCasts(opts) {
+  const o = opts || {};
+  const units = o.units || [];
+  const battleState = o.battleState || null;
+  const fightList = o.fightList || [];
+  const roundEffects = o.roundEffects || [];
+  let actIndex = Number(o.actIndex) || 0;
+  const curRound = Number(battleState && battleState.round) || 1;
+  const rnd = typeof o.rng === 'function' ? o.rng : Math.random;
+  const wireId = typeof o.bidOfUnit === 'function' ? o.bidOfUnit : (u => (u && u.id) || 0);
+  const resolveCfg = typeof o.resolveSkillCfg === 'function' ? o.resolveSkillCfg : (id => skillCfg(id));
+  const applyExcl = o.applyExclusive !== false;
+  const unitMap = new Map(units.filter(Boolean).map(u => [u.id, u]));
+
+  const candidates = units.filter(u =>
+    u && u.hp > 0
+    && (u.extraJudgmentPending || u.qinglongPending)
+    && !(u.enteringRound != null && Number(u.enteringRound) === curRound)
+  );
+  if (!candidates.length) return actIndex;
+
+  // 多候选时沿用战局速度序（幻梦战 plannedMap 未构前按普攻/基础速度排序）
+  const ordered = sortActors(candidates, battleState, o.selMap);
+
+  const execCast = (u, cfg, ppVal, label) => {
+    if (!u || u.hp <= 0 || !cfg) return;
+    const friend = isFriendEff(cfg.effType);
+    const pool = units.filter(x => x && x.hp > 0 && x.side === (friend ? u.side : (u.side === 0 ? 1 : 0)));
+    if (!pool.length) return;
+    const main = pool[Math.floor(rnd() * pool.length)];
+    let targets = targetsOfEff(cfg.effType, u.side, units, main, u, cfg.id);
+    if (!friend) targets = targets.filter(t => t && t.side !== u.side);
+    if (!targets.length) targets = friend ? [u] : [main];
+
+    const res = settleSkill(u, cfg, targets, units, o.rng || null, actIndex, battleState) || [];
+    if (res.wakeEffects && res.wakeEffects.length) {
+      roundEffects.push(...flattenEffects(res.wakeEffects));
+    }
+    const se = applySkillEffects(u, cfg, targets, units, actIndex, battleState, res) || [];
+    if (applyExcl) {
+      applyExclusiveCastEffects(u, cfg, targets, res, {
+        units, effects: roundEffects, phase: ((actIndex || 0) * 100) + 4,
+        curWeather: (battleState && battleState.weather && battleState.weather.start_weather) || 0,
+        bst: battleState,
+      });
+    }
+    if (res.weatherChange) {
+      if (typeof o.onWeatherChange === 'function') o.onWeatherChange(res.weatherChange);
+      else if (battleState) battleState.weather = res.weatherChange;
+    }
+    if (se.length) roundEffects.push(...se);
+    const tal = checkTalentsAfterSkill(u, cfg, targets, res, units, actIndex, battleState) || [];
+    if (tal.length) roundEffects.push(...tal);
+
+    fightList.push({
+      atk_id: wireId(u),
+      skill_id: cfg.id,
+      index: actIndex,
+      power_point: ppVal,
+      effect_list: res.map(e => ({
+        type: 0,
+        target: wireId(unitMap.get(e.target) || { id: e.target, bid: e.target }),
+        hurt: e.hurt,
+        final_hp: e.final_hp,
+        shield_hurt: Number(e.shield_hurt) || 0,
+        final_shield: Number(e.final_shield) || 0,
+        element_shield_hurt: 0,
+        final_element_shield: 0,
+        extra: e.extra,
+      })),
+      result: (res && res.skillFailed) ? (res.failResult || 7) : 0,
+    });
+    if (typeof o.onAfterAction === 'function') {
+      o.onAfterAction(u, cfg, targets, res, actIndex);
+    }
+    actIndex++;
+    if (typeof o.onLog === 'function') o.onLog(label, u, cfg);
+  };
+
+  for (const u of ordered) {
+    if (u.hp > 0 && u.extraJudgmentPending) {
+      u.extraJudgmentPending = false;
+      const jcfg = resolveCfg(10129);
+      const jpp = ((u.skills || []).find(x => Number(x.id) === 10129) || {}).pp || 0;
+      execCast(u, jcfg, jpp, '午');
+    }
+    if (u.hp > 0 && u.qinglongPending) {
+      u.qinglongPending = false;
+      const skills = Array.isArray(u.skills) ? u.skills : [];
+      if (skills.length > 0) {
+        const hasBaihu = units.some(b => b && b.hp > 0 && b.side === u.side && b.talent === 23300);
+        const pick = hasBaihu ? skills[skills.length - 1] : skills[Math.floor(rnd() * skills.length)];
+        const qcfg = resolveCfg(pick && (pick.id || pick));
+        const qpp = ((u.skills || []).find(x => Number(x.id) === Number(qcfg && qcfg.id)) || {}).pp || 0;
+        execCast(u, qcfg, qpp, '青龙');
+      }
+    }
+  }
+  return actIndex;
+}
+
 module.exports = {
   isMultiBarPending, isUnitAlive,
   natureOf, stepOf, stepOfStar, phyleOf, natureRelate, naturePer, MAGIC_ARROW, ABSORB_TALENT_NATURE,
@@ -15082,7 +14810,7 @@ module.exports = {
   WEATHER_IDS, hasNuwaAura, checkTalentsAfterSkill,
   SOUND_SKILL_IDS, isSoundSkill,
   isPunchSkill, applyRelicSharing, unitSkillNatures, isNyxNightTime, isDayTime, NATURE_TO_WEATHER, checkEntranceWeather,
-  checkEntranceTalents,
+  checkEntranceTalents, runPendingEntranceCasts,
   talentOf, talentInfoOf, talentRuleOf,
   BID_LEFT_BASE, BID_RIGHT_BASE, newBidAllocator, isWireBid,
   elementAwakeOf, elementExclusiveOf, elementExclusiveBehavior, applyExclusiveCastEffects, elementReplacesBase,

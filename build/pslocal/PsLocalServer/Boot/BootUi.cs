@@ -14,7 +14,7 @@ namespace PsLocalServer
 {
     public class BootUi
     {
-        private const string VERSION_TEXT = "V1.0.0";
+        private const string VERSION_TEXT = "V1.2.0";
         private const float POSTER_ALPHA = 0.40f;
         // 与 CfgPreLoadTips.bgs[1] 同名单（"Loading" 是游戏首次进图的固定海报）
         private static readonly string[] POSTER_NAMES = {

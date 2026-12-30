@@ -1,7 +1,7 @@
 // 静态防复发闸门 ①l：战斗效果归因 / 硬编码阶段 / 幽灵字段 / 空数组 / 小整数异常 / pendingFaint 扣血旁路
 // 覆盖 C 组全族结构性缺陷防复发（I5，双挂 build/make.py 与 build64/make64.py）。
 //
-// 7 条规则：
+// 8 条规则：
 //   R1 (仅 _settleSkill 体)：gainStat({ atkId }) 与 featureFxEffect(..., atkId) 不得将非行动者变量传作 atkId
 //   R2 (非 phase=7 块)     ：effect 字面量 atk_servant_id 不得出现 res.receiver.id / kRes.receiver.id
 //   R3 (fight_core.js)     ：禁止硬编码 effect_phase: 2/3/4（必须跟 actIndex 或用 phase 变量）
@@ -9,6 +9,7 @@
 //   R5 (fight_core.js)     ：change_type: 0 且 tar_servant_ids 非空时禁止 change_value: []
 //   R6 (fight_core.js)     ：禁止小整数异常 Buff ID 字面量 [1, 2, 3, 5, 6]
 //   R7 (_settleSkill / _settleRoundEndTicks)：禁止绕过 applyHpDamageRespectPending 的 hp = Math.max([01], ... - ...) 直写
+//   R8 (fight_core.js 非 gainStat 体)：禁止绕过 gainStat() 的负向 statLevels 直写（白名单注释 R8-allow 除外）及死变量 hasVaisravana
 //
 // 用法：
 //   node gates/audit_combat_effect_wire.js            # 扫描并报告
@@ -198,6 +199,31 @@ function scanFightCoreSource(src, relName) {
     }
   }
 
+  // R8（G 组 R112）：禁止在 gainStat 体外绕过 gainStat() 做负向 statLevels 直写（会击穿多闻天 22290 / 后土 22670 / 免疫 / 反转），
+  // 并禁止死变量 const hasVaisravana 残留；清零/转移/重置型需显式标注 /* R8-allow: ... */。
+  const gainStatRange = findFuncRange(lines, 'gainStat');
+  const inGainStat = idx => !!(gainStatRange && idx >= gainStatRange.start && idx <= gainStatRange.end);
+  for (let i = 0; i < lines.length; i++) {
+    if (inGainStat(i)) continue;
+    const rawLine = lines[i];
+    const code = stripLineComment(rawLine);
+    if (/\bconst\s+hasVaisravana\b/.test(code)) {
+      pushErr('R8', i + 1, '禁止死变量 const hasVaisravana（多闻天 22290 已统一收口至 gainStat）');
+    }
+    if (/\.statLevels\[[^\]]+\]\s*=/.test(code)) {
+      const ctxWin = lines.slice(Math.max(0, i - 5), i + 1);
+      if (ctxWin.some(l => /R8-allow\b/.test(l))) continue;
+      const rhsNeg = /\.statLevels\[[^\]]+\]\s*=\s*[^;]*-\s*(\d+|give|delta|drop)\b/.test(code);
+      const prevNeg = ctxWin.slice(0, -1).some(l => {
+        const c = stripLineComment(l);
+        return /Math\.max\(\s*-6\b[^)]*-/.test(c) || /\bconst\s+delta\s*=\s*[^;]*-\s*[123456]\b/.test(c);
+      });
+      if (rhsNeg || prevNeg) {
+        pushErr('R8', i + 1, `禁止绕过 gainStat() 的负向 statLevels 直写: ${code.trim()}`);
+      }
+    }
+  }
+
   return errs;
 }
 
@@ -232,16 +258,20 @@ function runSelftest() {
     'function _settleRoundEndTicks(units, battleState) {',
     '  u.hp = Math.max(0, u.hp - dmg);',
     '  u.hp = Math.max(1, u.hp - loss);',
+    '  const hasVaisravana = true;',
+    '  const newLv = Math.max(-6, oldLv - 2);',
+    '  u.statLevels[101] = newLv;',
     '  if (u && u.pendingFaint) { u.hp = 0; }',
     '}',
   ].join('\n');
   const found = scanFightCoreSource(badSample, 'selftest.js');
   const rulesHit = new Set(found.map(e => e.rule));
-  for (const r of ['R1', 'R2', 'R3', 'R5', 'R6', 'R7']) {
+  for (const r of ['R1', 'R2', 'R3', 'R5', 'R6', 'R7', 'R8']) {
     assert(rulesHit.has(r), `selftest: expected ${r} to fire on badSample, got ${[...rulesHit]}`);
   }
   assert.strictEqual(found.filter(e => e.rule === 'R1').length, 2, 'selftest: R1 catches both gainStat and featureFxEffect');
   assert.strictEqual(found.filter(e => e.rule === 'R7').length, 4, 'selftest: R7 catches both Math.max(0,...) and Math.max(1,...) in settleSkill & roundEnd');
+  assert.strictEqual(found.filter(e => e.rule === 'R8').length, 2, 'selftest: R8 catches both hasVaisravana and direct negative statLevels write');
 
   const r4Hit = scanDataDirForCfgKind([{ rel: 'selftest.js', src: 'if (cfg.kind === 3) {}' }]);
   assert.strictEqual(r4Hit.length, 1, 'selftest: R4 catches cfg.kind');
@@ -255,9 +285,14 @@ function runSelftest() {
     '  wakeEffects.push({ atk_servant_id: actor.id, effect_phase: phase, change_type: 0, change_value: [], tar_servant_ids: [] });',
     '  const dealt = applyHpDamageRespectPending(o, dmg);',
     '}',
+    'function gainStat(unit, prop, delta, ctx) {',
+    '  const newLv = Math.max(-6, Math.min(6, oldLv + d));',
+    '  unit.statLevels[prop] = newLv;',
+    '}',
     'function _settleRoundEndTicks(units, battleState) {',
     '  effects.push({ atk_servant_id: res.receiver.id, effect_phase: 7, change_type: 200000, change_value: [10], tar_servant_ids: [res.receiver.id] });',
     '  const dealt = applyHpDamageRespectPending(u, dmg, { floor: 1 });',
+    '  u.statLevels[101] = curLv - give; /* R8-allow: reset/transfer */',
     '  if (u && u.pendingFaint) { u.hp = 0; }',
     '}',
   ].join('\n');
@@ -265,7 +300,7 @@ function runSelftest() {
   assert.strictEqual(goodFound.length, 0, `selftest: goodSample should have 0 errors, got ${JSON.stringify(goodFound)}`);
   const r4Good = scanDataDirForCfgKind([{ rel: 'good.js', src: '// cfg.kind comment\nif (cfg.type === 3) {}' }]);
   assert.strictEqual(r4Good.length, 0, 'selftest: R4 ignores comment');
-  console.log('[audit_combat_effect_wire] selftest PASS (R1..R7 negative & positive cases verified)');
+  console.log('[audit_combat_effect_wire] selftest PASS (R1..R8 negative & positive cases verified)');
 }
 
 function main() {
@@ -282,7 +317,7 @@ function main() {
   errs.push(...scanDataDirForCfgKind(dataFiles));
 
   if (errs.length === 0) {
-    console.log('[audit_combat_effect_wire] PASS — 0 violations across R1..R7');
+    console.log('[audit_combat_effect_wire] PASS — 0 violations across R1..R8');
     process.exit(0);
   }
   console.error(`[audit_combat_effect_wire] FAIL — ${errs.length} violation(s):`);

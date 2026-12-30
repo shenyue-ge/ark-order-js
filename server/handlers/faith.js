@@ -169,6 +169,47 @@ function planP(p) {
 // 升级/降级落账：灵光（score 23）增减 + 信仰本身 level/exp
 function pushFaithGoods(conn, g) { pushGoodsUpdate(conn, [g], 3); }
 
+// R55：6 色纯色满级金信仰发放（每色 9 颗：8 个外圈属性槽 + 1 颗同色主属性填中心自由槽 pos=5，
+// 凑齐 9 格全同色 X16 +48%；F-Q1 钉死原子校验：背包剩余空位不足时整批拒绝，不发残缺半套）。
+const FAITH_COLOR_NAMES = { 1: '绿(生命)', 2: '红(物攻)', 3: '橙(魔攻)', 4: '黄(物防)', 5: '紫(魔防)', 6: '蓝(速度)' };
+const FAITH_GOLD_TYPES = [24500001, 24500002, 24500003, 24500004, 24500005, 24500006, 24500026, 24500027];
+function grantPureColorFaithSet(conn, colors) {
+  const valid = [...new Set((Array.isArray(colors) ? colors : []).map(Number).filter(c => c >= 1 && c <= 6))];
+  if (!valid.length) return { ok: false, err: '颜色须为 1~6（1绿2红3橙4黄5紫6蓝）', free: faithFreeSlots(), need: 0, created: [] };
+  const need = valid.length * 9;
+  const free = faithFreeSlots();
+  if (free < need) {
+    return {
+      ok: false,
+      err: `信仰背包空位不足（需 ${need} 格，当前余 ${free} 格；已整批拒绝，请清理信仰背包或使用扩容后再领）`,
+      free,
+      need,
+      created: [],
+    };
+  }
+  const created = [];
+  for (const c of valid) {
+    const types = FAITH_GOLD_TYPES.concat([24500000 + c]); // 8 外圈属性 + 1 中心自由槽同色主属性
+    for (const tid of types) {
+      const g = {
+        id: S.nextGoodsId++,
+        type_id: tid,
+        cur_num: 1,
+        bag_type: 7,
+        level: 15,
+        exp: 0,
+        sideColor: [c, c, c, c],
+      };
+      S.bagGoods.push(g);
+      created.push(g);
+    }
+  }
+  saveState();
+  if (conn && created.length) pushGoodsUpdate(conn, created, 3);
+  try { require('./activity').syncStateMissions(conn); } catch (e) { /* 同步金色信仰任务不阻塞 */ }
+  return { ok: true, free: free - need, need, colors: valid, created };
+}
+
 module.exports = {
   handlers: {
 // ===================== 装备 / 卸下 =====================
@@ -576,4 +617,8 @@ m_faith_plan_use_tos(conn, obj) {
   log(`[faith] 方案套用 plan=${id} servant=${sid} team=${teamId} opt=${opt} 生效 ${done.length} 件`);
 },
   },
+  pushEquipInfo,
+  grantPureColorFaithSet,
+  FAITH_COLOR_NAMES,
+  FAITH_GOLD_TYPES,
 };

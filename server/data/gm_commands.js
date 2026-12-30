@@ -583,18 +583,50 @@ module.exports = {
     },
   },
   'm21_crusade': {
-    name: '派遣完成', args: '=1 派遣中的队伍立即完成（面板硬编码 3 也收）',
+    name: '派遣完成', args: '=1 普通派遣与自律派遣全部立即完成（面板硬编码 3 也收）',
     run(ctx, p) {
       if ((parseInt(p[1]) || 0) < 1) return ctx.fail('用法 m21_crusade=1');
       const dorm = require('../handlers/dorm');
+      const autoMod = require('../handlers/auto_dispatch');
       const now = Math.floor(Date.now() / 1000);
       const troops = Array.isArray(ctx.S.dormState && ctx.S.dormState.troops) ? ctx.S.dormState.troops : [];
-      if (!troops.length) return ctx.ok('当前没有进行中的派遣');
       let n = 0;
       for (const t of troops) if (Number(t.end_time) > now) { t.end_time = now - 1; n++; }
+      // R68：不因普通派遣为空而早退，一并瞬完进行中的自律派遣（仍走正常领奖协议）
+      const a = ctx.S.dormState && ctx.S.dormState.auto;
+      let autoDone = false;
+      if (a && !a.claimed && (!Number(a.finished) || Number(a.end_time) > now)) {
+        a.end_time = now - 1;
+        a.finished = 1;
+        autoDone = true;
+      }
+      if (!troops.length && !autoDone) return ctx.ok('当前没有进行中的普通派遣或自律派遣');
       ctx.save();
       dorm.sendCrusadeDetail(ctx.conn); // 客户端按 detail 的 end_time 显示"已完成"，领奖走正常协议
-      return ctx.ok(`${n}/${troops.length} 队已立即完成，到派遣面板领奖（走正常领奖结算，奖励不双发）`);
+      if (autoDone) {
+        ctx.conn.sendToc('m_copy_auto_info_toc', { fighting: autoMod.fightingOf(a) });
+      }
+      const parts = [];
+      if (troops.length) parts.push(`普通派遣 ${n}/${troops.length} 队`);
+      if (autoDone) parts.push(`自律派遣(关 ${a.barrier_id} ×${a.times})`);
+      return ctx.ok(`${parts.join(' + ')} 已立即完成，到派遣面板领奖（走正常结算不双发）`);
+    },
+  },
+  'm21_auto_finish': {
+    name: '自律派遣一键完成', args: '=1 进行中的自律派遣立即完成（走正常领奖结算）',
+    run(ctx, p) {
+      if ((parseInt(p[1]) || 0) < 1) return ctx.fail('用法 m21_auto_finish=1');
+      const dorm = require('../handlers/dorm');
+      const autoMod = require('../handlers/auto_dispatch');
+      const now = Math.floor(Date.now() / 1000);
+      const a = ctx.S.dormState && ctx.S.dormState.auto;
+      if (!a || a.claimed) return ctx.ok('当前没有进行中的自律派遣');
+      a.end_time = now - 1;
+      a.finished = 1;
+      ctx.save();
+      ctx.conn.sendToc('m_copy_auto_info_toc', { fighting: autoMod.fightingOf(a) });
+      dorm.sendCrusadeDetail(ctx.conn);
+      return ctx.ok(`自律派遣（关 ${a.barrier_id} ×${a.times}）已立即完成，请到自律派遣页领奖`);
     },
   },
   'm21_reset_crusade': {
@@ -875,6 +907,128 @@ module.exports = {
       ctx.save();
       if (MIR.isMiracleUnlocked()) MIR.pushInfo(ctx.conn);
       return ctx.ok(`神迹演武挑战次数已设为 ${s.times}`);
+    },
+  },
+
+  // ---------------- R55：6 色全色满级金信仰 / 信仰一键满级 / 皮肤一键全获取 ----------------
+  'm21_faith_set': {
+    name: '全色满级金信仰', args: '=<1..6|all>（1绿2红3橙4黄5紫6蓝，每色 9 颗凑齐 9 格 X16）',
+    run(ctx, p) {
+      const faith = require('../handlers/faith');
+      const raw = String(p[1] == null ? 'all' : p[1]).trim().toLowerCase();
+      let colors;
+      if (!raw || raw === 'all' || raw === '0') {
+        colors = [1, 2, 3, 4, 5, 6];
+      } else {
+        const c = parseInt(raw, 10);
+        if (!(c >= 1 && c <= 6)) return ctx.fail('用法 m21_faith_set=<1..6|all>（1绿 2红 3橙 4黄 5紫 6蓝）');
+        colors = [c];
+      }
+      const res = faith.grantPureColorFaithSet(ctx.conn, colors);
+      if (!res.ok) return ctx.fail(res.err);
+      const label = colors.map(c => faith.FAITH_COLOR_NAMES[c]).join('、');
+      return ctx.ok(`已发放全色 Lv15 金信仰 ${res.created.length} 颗（${label}，每色 9 颗，剩余空位 ${res.free}）`);
+    },
+  },
+  'm21_faith_max': {
+    name: '信仰一键满级', args: '[=all|equipped]（默认全部已有信仰升满：蓝5/紫10/金15）',
+    run(ctx, p) {
+      const FD = require('./faith_data');
+      const faith = require('../handlers/faith');
+      const mode = String(p[1] == null ? 'all' : p[1]).trim().toLowerCase();
+      if (mode !== 'all' && mode !== 'equipped' && mode !== '1' && mode !== '') {
+        return ctx.fail('用法 m21_faith_max[=all|equipped]');
+      }
+      const equippedOnly = mode === 'equipped';
+      // 收集全部已装备信仰的 (sid, teamId) 归属（区分本体 teamId=0 与 501+ 编队套装，防污染本体 VO）
+      const holderByGid = new Map();
+      for (const b of (ctx.S.servants || [])) {
+        for (const gid of Object.values(b.faiths || {})) {
+          const n = Number(gid);
+          if (n > 0) holderByGid.set(n, { sid: b.id, teamId: 0 });
+        }
+        for (const [tidStr, slots] of Object.entries(b.faithTeams || {})) {
+          const tid = Number(tidStr) || 0;
+          for (const gid of Object.values(slots || {})) {
+            const n = Number(gid);
+            if (n > 0) holderByGid.set(n, { sid: b.id, teamId: tid });
+          }
+        }
+      }
+      const changed = [];
+      const affectedEquip = new Map(); // `${sid}:${teamId}` -> { sid, teamId }
+      for (const g of (ctx.S.bagGoods || [])) {
+        if (!g || !FD.isFaithType(g.type_id)) continue;
+        const holder = holderByGid.get(Number(g.id)) || null;
+        if (equippedOnly && !holder) continue;
+        const info = FD.infoOfType(g.type_id);
+        const maxLv = info ? info.maxLv : 15;
+        if ((Number(g.level) || 1) < maxLv || Number(g.exp) !== 0) {
+          g.level = maxLv;
+          g.exp = 0;
+          changed.push(g);
+          if (holder) affectedEquip.set(`${holder.sid}:${holder.teamId}`, holder);
+        }
+      }
+      if (!changed.length) return ctx.ok(equippedOnly ? '全部已装备信仰均已满级' : '全部已有信仰均已满级');
+      ctx.save();
+      ctx.L.pushGoodsUpdate(ctx.conn, changed, 3);
+      for (const h of affectedEquip.values()) {
+        faith.pushEquipInfo(ctx.conn, h.sid, h.teamId);
+      }
+      return ctx.ok(`已将 ${changed.length} 颗信仰升至满级（蓝5/紫10/金15），刷新 ${affectedEquip.size} 套已装备棋盘`);
+    },
+  },
+  'm21_skin_all': {
+    name: '一键获取全皮肤', args: '[=1|shop]（=1 解锁全部 177 款含誓约与 21 款 L2D；=shop 排除誓约 162 款；零弹窗风暴）',
+    run(ctx, p) {
+      const SC = require('../skin_config.json');
+      const hb = require('../handlers/handbook');
+      const mode = String(p[1] == null ? '1' : p[1]).trim().toLowerCase();
+      const skipMarry = mode === 'shop' || mode === 'no_marry';
+      const allSkins = Object.values(SC.types || {}).flat();
+      const l2dSet = new Set((SC.live2dSkins || []).map(Number));
+      const targets = allSkins
+        .filter(s => Number(s && s.actItemID) > 0 && (!skipMarry || Number(s.getWayID) !== 20))
+        .map(s => Number(s.skinID))
+        .filter(n => n > 0);
+      const uniqueTargets = [...new Set(targets)];
+      if (!ctx.S.skinState) ctx.S.skinState = { owned: [], l2dOwned: [] };
+      if (!Array.isArray(ctx.S.skinState.owned)) ctx.S.skinState.owned = [];
+      if (!Array.isArray(ctx.S.skinState.l2dOwned)) ctx.S.skinState.l2dOwned = [];
+      const ownedSet = new Set(ctx.S.skinState.owned.map(Number));
+      const l2dOwnedSet = new Set(ctx.S.skinState.l2dOwned.map(Number));
+      const newlyAdded = [];
+      const newlyL2d = [];
+      let hbAdded = false;
+      for (const sid of uniqueTargets) {
+        if (!ownedSet.has(sid)) {
+          ownedSet.add(sid);
+          ctx.S.skinState.owned.push(sid);
+          newlyAdded.push(sid);
+        }
+        if (l2dSet.has(sid) && !l2dOwnedSet.has(sid)) {
+          l2dOwnedSet.add(sid);
+          ctx.S.skinState.l2dOwned.push(sid);
+          newlyL2d.push(sid);
+        }
+        if (hb.onSkinObtained(sid)) hbAdded = true;
+      }
+      ctx.save();
+      // 精准 4 步零弹窗同步（严禁循环发 m_servant_shop_active_skin_toc 制造百连弹窗风暴）：
+      // ① m_servant_active_skin_with_id_toc 刷新已缓存 ServantSkinVO（无弹窗）
+      if (newlyAdded.length) {
+        ctx.conn.sendToc('m_servant_active_skin_with_id_toc', { servant_id: 0, skin_type_id: newlyAdded });
+      }
+      // ② m_skin_brief_info_toc 刷新皮肤商店/图鉴 skinAssetsHash（立即显示"已拥有"）
+      ctx.conn.sendToc('m_skin_brief_info_toc', { type: 1, list: ctx.S.skinState.owned.slice() });
+      // ③ 新增交集 Live2D 状态推送（最多 21 条）
+      for (const lid of newlyL2d) {
+        ctx.conn.sendToc('m_skin_live_state_toc', { id: lid, state: 1 });
+      }
+      // ④ 图鉴新皮肤红点合并推送一次
+      if (hbAdded) hb.pushSkinRedPoints(ctx.conn);
+      return ctx.ok(`皮肤全获取完成：新增 ${newlyAdded.length} 款（总持有 ${ctx.S.skinState.owned.length}/${uniqueTargets.length}），新增 Live2D ${newlyL2d.length} 款`);
     },
   },
 };

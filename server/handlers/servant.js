@@ -1599,6 +1599,19 @@ m_role_freeshop_get_goods_tos(conn, obj) {
   const goodsId = Number((obj && obj.goods_id) || 0);
   const num = Number((obj && obj.num) || 1);
   conn.sendToc('m_role_freeshop_get_goods_toc', { goods_id: goodsId, num });
+  // R55（D2-B）：GM 商店「信仰」分类 6 色全色满级金信仰虚拟条目（99500001..99500006 → 颜色 1..6，每套 9 颗）
+  if (goodsId >= 99500001 && goodsId <= 99500006) {
+    const color = goodsId - 99500000;
+    const faith = require('./faith');
+    const res = faith.grantPureColorFaithSet(conn, [color]);
+    if (!res.ok) {
+      conn.sendToc('m_common_tips_toc', { code: L.bagFullErrorCode(7) });
+      log(`[GM] 免费商店全色信仰被拒 color=${color}：${res.err}`);
+    } else {
+      log(`[GM] 免费商店发放全色金信仰 color=${color}(${faith.FAITH_COLOR_NAMES[color]}) ×${res.created.length}`);
+    }
+    return;
+  }
   const skinId = SKIN_CFG.itemToSkin[goodsId];
   if (skinId) {
     if (!S.skinState) S.skinState = { owned: [], l2dOwned: [] };

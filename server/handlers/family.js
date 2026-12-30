@@ -17,14 +17,15 @@
 //  - 创建成功只回空的 m_family_create_toc，必须紧接着推 m_family_info_toc 才会切到主面板。
 //  - p_family_member.avatar / m_chat_in_channel_toc.role_info 声明是 array，客户端却当单对象用。
 //  - 结社频道（ChatConst.CHANNEL_FAMILY=2）由服务端 m_chat_room_update_toc 开关。
-const { S, saveState } = require('../state');
+const { S, saveState, currentAccountName } = require('../state');
 const L = require('../lib');
 const { log, roleId, grantGoods, getScore, addScore, pushScoreChange, pushFamilyBanTime, pushFunctionList, VALID_ITEM_TYPES } = L;
 const F = require('../data/family_data');
+const SCAN = require('../local_accounts_scan');
 
 const now = () => Math.floor(Date.now() / 1000);
-const dayKey = () => new Date().toLocaleDateString('sv');            // 本地日期 YYYY-MM-DD
-const weekKey = () => { const d = new Date(); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toLocaleDateString('sv'); };
+const dayKey = () => L.localDayKey();            // 本地日期 YYYY-MM-DD（零 ICU 依赖）
+const weekKey = () => L.localWeekKey();          // 本周一日期 YYYY-MM-DD（零 ICU 依赖）
 const fs_ = () => S.familyState;
 const hasFamily = () => fs_().familyId > 0;
 const utf8Len = s => [...String(s || '')].length;
@@ -96,12 +97,24 @@ function haloArr() {
 
 
 // ---- 每日/每周重置 ----
+// R77：跨天清零 bossUseTimes 前及每次参演前，先将当日 bossUseTimes 保底同步进乐之旅途任务 6 累计计数器，
+// 避免历史已打满当日 10 次（卡 10/20）的老存档在升级或跨天时丢失这 10 次。
+function preserveFavorBossCount(st) {
+  if (!S.actFavorState) S.actFavorState = { favor: 0, claimed: [], is_helper: 0, counters: {} };
+  if (!S.actFavorState.counters) S.actFavorState.counters = {};
+  const cur = Number(S.actFavorState.counters[6]) || 0;
+  const boss = Number(st && st.bossUseTimes) || 0;
+  if (boss > cur) S.actFavorState.counters[6] = boss;
+}
+
 function checkFamilyReset(conn) {
   const st = fs_();
+  const dk = dayKey();
+  const wk = weekKey();
   let changed = false;
-  if (st.signDay !== dayKey()) { st.signDay = dayKey(); st.sign = 0; changed = true; }   // 签到
-  if (st.bossDay !== dayKey()) { st.bossDay = dayKey(); st.bossUseTimes = 0; changed = true; } // 宝箱来袭次数
-  if (st.contDay !== dayKey()) {                                                          // 今日贡献结算 → 昨日
+  if (st.signDay !== dk) { st.signDay = dk; st.sign = 0; changed = true; }   // 签到
+  if (st.bossDay !== dk) { preserveFavorBossCount(st); st.bossDay = dk; st.bossUseTimes = 0; changed = true; } // 宝箱来袭次数
+  if (st.contDay !== dk) {                                                          // 今日贡献结算 → 昨日
     if (st.contDay) { // 首次初始化不结算（避免把 0 当昨日）
       st.contYesterday = st.contToday || 0;
       st.myYesterday = st.myToday || 0;
@@ -110,13 +123,13 @@ function checkFamilyReset(conn) {
       const total = (st.contYesterday || 0) + st.members.reduce((s, m) => s + (m.yesterday || 0), 0);
       st.rewardState = total >= F.CONTRIBUTION_REWARD[0].needCont ? F.CONTRI_GET : F.CONTRI_REFUSE;
     }
-    st.contDay = dayKey();
+    st.contDay = dk;
     st.contToday = 0;
     st.myToday = 0;
     changed = true;
   }
-  if (st.shopWeekKey !== weekKey()) {                                                     // 商店兑换次数 + 本周贡献
-    st.shopWeekKey = weekKey();
+  if (st.shopWeekKey !== wk) {                                                     // 商店兑换次数 + 本周贡献
+    st.shopWeekKey = wk;
     st.shopBought = {};
     st.myContribution = 0;
     if (conn && getScore(F.SCORE_FAMILY)) { S.roleAsset.scores[F.SCORE_FAMILY] = 0; pushScoreChange(conn, F.SCORE_FAMILY); }
@@ -214,7 +227,10 @@ function onLogin(conn) {
 
 // ---- 创建/加入/退出 ----
 function seedOwnFamily(st, name, intro, style, logo, autoAccept) {
-  st.familyId = 20001;          // 本地服固定 id（客户端只当展示 "ID:%08d"）
+  // R88：多账号按账号名派生确定性唯一结社 ID（30001..99999），避免所有本地账号撞车 20001；
+  // 无账号上下文（如旧离线单档测试）保持 20001 兼容既有冒烟。
+  const accName = currentAccountName();
+  st.familyId = accName ? SCAN.deriveFamilyId(accName) : 20001;
   st.name = name;
   st.intro = intro;
   st.style = style;
@@ -230,6 +246,39 @@ function seedOwnFamily(st, name, intro, style, logo, autoAccept) {
   st.applies = F.NPC_APPLIES.map(a => Object.assign({}, a));
   st.myContribution = 0; st.myHistory = 0;
   st.appliedTo = [];
+}
+
+function joinLocalFamily(st, target) {
+  // 只读快照复制至当前账号，绝不修改原创建者存档文件
+  st.familyId = target.familyId;
+  st.name = target.name;
+  st.intro = target.intro;
+  st.style = target.style;
+  st.logo = target.logo;
+  st.lv = target.lv; st.exp = target.exp;
+  st.job = F.JOB_MEMBER;
+  st.ownerName = target.ownerName;
+  st.isNpcFamily = 1; // 标记为他人创建的结社快照，避免再次被自身扫描当成原始自建社循环复制
+  st.autoAccept = target.autoAccept ? 1 : 0;
+  st.sign = 0; st.signDay = dayKey();
+  st.notices = Array.isArray(target.notices) && target.notices.length
+    ? target.notices.map(n => Object.assign({}, n))
+    : [{ id: 1, str: '欢迎加入 ' + target.name + '！', color: 2 }];
+  // 把原创建者作为只读社长成员放入列表首条，其余保留其成员快照
+  const ownerMember = {
+    roleId: 6000390001 + (SCAN.hashStr32(target.sourceAccount || target.name) % 90000),
+    name: target.ownerName,
+    lv: target.ownerLv || 1,
+    job: F.JOB_OWNER,
+    servantType: (target.ownerAvatar && target.ownerAvatar.skin) ? Math.floor(Number(target.ownerAvatar.skin) / 100) : 1331003,
+    online: 0,
+    today: 0,
+    yesterday: 0,
+  };
+  const extra = (target.members || []).map(m => Object.assign({}, m, { job: Number(m.job) === F.JOB_OWNER ? F.JOB_DEPUTY : (Number(m.job) || 0) }));
+  st.members = [ownerMember].concat(extra);
+  st.applies = [];
+  st.myContribution = 0; st.myHistory = 0;
 }
 
 function joinNpcFamily(st, npc) {
@@ -530,14 +579,21 @@ m_family_quit_tos(conn) {
   pushFamilyBanTime(conn);
   log(`[family] 退出结社「${oldName}」，冷却至 ${st.banTime}`);
 },
-// 搜索结社：name 空 + style 0 = 推荐列表；纯数字按 ID 精确；否则按名字模糊。status=1 表示"已申请"
+// 搜索结社（R88）：候选池 = NPC 结社（F.NPC_FAMILIES） + 其他本地账号创建的结社（只读扫描）。
+// name 空 + style 0 = 推荐列表；纯数字按 ID 精确；否则按名字大小写不敏感模糊。status=1 表示"已申请"
 m_family_search_tos(conn, obj) {
   const st = fs_();
   const kw = String((obj && obj.family_name) || '').trim();
+  const kwLow = kw.toLowerCase();
   const style = Number(obj && obj.style) || 0;
-  let list = F.NPC_FAMILIES.slice();
-  if (kw) list = /^\d+$/.test(kw) ? list.filter(f => f.familyId === Number(kw)) : list.filter(f => f.name.includes(kw));
-  if (style) list = list.filter(f => f.style === style);
+  const localFams = SCAN.scanLocalFamilies().filter(f => f.familyId !== Number(st.familyId));
+  let list = F.NPC_FAMILIES.concat(localFams);
+  if (kw) {
+    list = /^\d+$/.test(kw)
+      ? list.filter(f => Number(f.familyId) === Number(kw))
+      : list.filter(f => String(f.name || '').toLowerCase().includes(kwLow));
+  }
+  if (style) list = list.filter(f => Number(f.style) === style);
   conn.sendToc('m_family_search_toc', {
     list: list.map(f => ({
       family_id: f.familyId, family_name: f.name, family_lv: f.lv, exp: f.exp, // 注意这里字段名是 exp 不是 family_exp
@@ -546,28 +602,32 @@ m_family_search_tos(conn, obj) {
       status: st.appliedTo.includes(f.familyId) ? 1 : 0,
     })),
   });
-  log(`[family] 搜索结社 kw="${kw}" style=${style} → ${list.length} 条`);
+  log(`[family] 搜索结社 kw="${kw}" style=${style} → ${list.length} 条（含本地账号结社 ${localFams.length} 个）`);
 },
-// 申请加入 NPC 结社：本地服无人审批，按"自动同意"直接入社（回 request_toc 让客户端弹"申请成功"，
-// 紧接着推 info_toc —— 客户端收到就把列表面板换成主面板，等价于秒过审）
+// 申请加入 NPC 或本地账号结社（R88）：人未满且允许自动加入时直接入社（对本地账号只做只读快照复制，不写对方存档）
 m_family_request_tos(conn, obj) {
   const st = fs_();
   const fid = Number(obj && obj.family_id);
   const npc = F.NPC_FAMILIES.find(f => f.familyId === fid);
-  if (hasFamily() || !npc || st.banTime > now()) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
+  const localTarget = npc ? null : SCAN.scanLocalFamilies().find(f => Number(f.familyId) === fid);
+  const target = npc || localTarget;
+  if (hasFamily() || !target || st.banTime > now()) { conn.sendToc('m_common_reply_toc', { proto_id: 0 }); return; }
   conn.sendToc('m_family_request_toc', { family_id: fid });
-  if (npc.memberNum >= F.levelOf(npc.lv).memberNum) { // 人满：只留"已申请"状态
+  const isFull = target.memberNum >= F.levelOf(target.lv).memberNum;
+  const needManual = !npc && !target.autoAccept;
+  if (isFull || needManual) { // 人满或非自动审批：只留"已申请"状态
     if (!st.appliedTo.includes(fid)) st.appliedTo.push(fid);
     saveState();
-    log(`[family] 申请「${npc.name}」——人数已满，仅记录已申请`);
+    log(`[family] 申请「${target.name}」——${isFull ? '人数已满' : '需社长审批'}，仅记录已申请`);
     return;
   }
-  joinNpcFamily(st, npc);
+  if (npc) joinNpcFamily(st, npc);
+  else joinLocalFamily(st, localTarget);
   saveState();
   pushFamilyInfo(conn);
   pushMembers(conn);
   pushChatRoom(conn, true);
-  log(`[family] 加入结社「${npc.name}」（自动同意），职位=组员`);
+  log(`[family] 加入${npc ? 'NPC' : '本地账号'}结社「${target.name}」（自动同意），职位=组员`);
 },
 // 自动兑换名单：p_kvi{id: 商品 oid, val: 顺序 1~4}
 m_family_change_auto_exchange_list_tos(conn, obj) {
@@ -596,7 +656,8 @@ m_family_boss_fight_tos(conn, obj) {
   const used = Math.min(picked.length || 1, Math.max(0, remain));
   if (used <= 0) { conn.sendToc('m_family_boss_fight_toc', { list: [], reward: [] }); return; }
   const tx = familyTxSnapshot();
-  st.bossUseTimes += used;
+  const prevBossTimes = Number(st.bossUseTimes) || 0;
+  st.bossUseTimes = prevBossTimes + used;
   // 奖励：按出战人数发（p_reward{type: 物品 type_id, num}），同时入包
   const reward = F.BOSS_REWARDS.map(r => ({ type: r.type_id, num: r.num * used }));
   const changed = [];
@@ -607,13 +668,20 @@ m_family_boss_fight_tos(conn, obj) {
     log(`[family] 宝箱来袭发奖失败，已回滚次数与奖励：${e.message}`);
     return conn.sendToc('m_common_reply_toc', { proto_id: 0 });
   }
+  // R77：发奖成功后再推进乐之旅途任务 6 累计计数器（先保底同步 prevBossTimes 防老档丢 10 次）
+  if (!S.actFavorState) S.actFavorState = { favor: 0, claimed: [], is_helper: 0, counters: {} };
+  if (!S.actFavorState.counters) S.actFavorState.counters = {};
+  const baseFavor = Math.max(Number(S.actFavorState.counters[6]) || 0, prevBossTimes);
+  S.actFavorState.counters[6] = baseFavor + used;
   // 奖励成功后再增加贡献；贡献本身会落盘。
   addContribution(conn, F.CONTRIBUTION_PER_FIGHT * used); // 参与也给贡献
   saveState();
   if (changed.length) L.pushGoodsUpdate(conn, changed, 3);
   conn.sendToc('m_family_boss_fight_toc', { list: picked.slice(0, used), reward });
   pushBossInfo(conn); // 次数刷新（fight_toc 不带次数，客户端也不自减）
-  log(`[family] 宝箱来袭：出战 ${used} 人，今日已用 ${st.bossUseTimes}/${F.BOSS_DAILY_TIMES}`);
+  // R77 & R79：同步推进宝箱来袭日常（10018 cond=24）与周常（20013 cond=28）
+  try { require('./activity').advanceMissions(conn, { familyBoss: used }); } catch (e) { log(`[family] 宝箱来袭任务推进失败：${e && e.message}`); }
+  log(`[family] 宝箱来袭：出战 ${used} 人，今日已用 ${st.bossUseTimes}/${F.BOSS_DAILY_TIMES}，乐之旅途累计=${S.actFavorState.counters[6]}`);
 },
 // ---- 新版独有：昨日贡献奖励 / 光环 / 结社合并 ----
 // 贡献信息（主面板刷新时客户端会主动拉）：回 6 槽位数组
@@ -639,7 +707,7 @@ m_family_contribution_reward_tos(conn) {
   // 幽灵条目，客户端 isToBag=false 静默丢弃，"贡献领了体力/金币不增加"。
   for (const r of tier.reward.concat(rank ? rank.reward : [])) {
     if (r.id === 30000003) { S.roleAsset.silver += r.num; assetChanged = true; }
-    else if (r.id === 30000000) { S.roleAsset.gold += r.num; S.roleAsset.gold_given += r.num; assetChanged = true; }
+    else if (r.id === 30000000) { S.roleAsset.gold_given += r.num; assetChanged = true; }
     else if (r.id === 30000002) { try { require('./vit').addVit(conn, r.num); } catch (e) { log('[family] 发放体力失败: ' + (e && e.message)); } }
     else if (L.grantScoreItem(conn, r.id, r.num)) { /* 道具形态积分落 role_scores */ }
     else if (VALID_ITEM_TYPES.has(r.id)) changed.push(...grantGoods(r.id, r.num, conn));

@@ -156,6 +156,44 @@ function warehouseContent() {
     id, val: S.dormState.warehouse[id] || 0, type: placedCountOf(id),
   }));
 }
+// R67：仓库与已摆数快照（id → {val, type}）及 before ∪ after 并集增量推送。
+// 客户端 DormMgr 仅在 m_furnitures_list_toc / m_furnitures_update_toc 里按 Σ point × type 重算
+// u0_0[nowDormID].prosperity；rearrange / save / change_plan 本身不重算繁荣度。
+// 必须取 before ∪ after 并集，确保从有变无（val=0 ∧ type=0）的家具也被归零，避免繁荣度残留。
+function snapshotWarehouseCounts(furs, wh) {
+  const flist = Array.isArray(furs) ? furs : (S.dormState.furnitures || []);
+  const wmap = (wh && typeof wh === 'object') ? wh : (S.dormState.warehouse || {});
+  const placed = new Map();
+  for (const f of flist) {
+    const tid = Number(f && f.type_id);
+    if (tid > 0) placed.set(tid, (placed.get(tid) || 0) + 1);
+  }
+  const snap = new Map();
+  const ids = new Set([...placed.keys(), ...Object.keys(wmap).map(Number).filter(n => n > 0)]);
+  for (const id of ids) {
+    const val = Number(wmap[id]) || 0;
+    const type = placed.get(id) || 0;
+    if (val > 0 || type > 0) snap.set(id, { val, type });
+  }
+  return snap;
+}
+function pushFurnituresDiff(conn, beforeSnap) {
+  if (!conn || typeof conn.sendToc !== 'function' || !(beforeSnap instanceof Map)) return 0;
+  const afterSnap = snapshotWarehouseCounts();
+  const unionIds = new Set([...beforeSnap.keys(), ...afterSnap.keys()]);
+  const content = [];
+  for (const id of [...unionIds].sort((a, b) => a - b)) {
+    const b = beforeSnap.get(id) || { val: 0, type: 0 };
+    const a = afterSnap.get(id) || { val: 0, type: 0 };
+    if (b.val !== a.val || b.type !== a.type) {
+      content.push({ id, val: a.val, type: a.type });
+    }
+  }
+  if (content.length) {
+    conn.sendToc('m_furnitures_update_toc', { content });
+  }
+  return content.length;
+}
 // ---- 摆设编辑快照（协会清单 D-3，2026-11-07）----
 // rearrange/reset 是编辑期**即时写盘**（每次拖动都落 S），而客户端"取消"（退出编辑弹窗左键
 // MainPanel.lua:124 → m_dorm_save_tos(SAVE_TYPE_CANCEL=0)，文案「当前有未保存的操作，要保存并退出吗」）
@@ -402,7 +440,7 @@ function currencyOfItem(typeId) {
   return -1;
 }
 const nowSec = () => Math.floor(Date.now() / 1000);
-const dayKeyShelf = () => new Date().toLocaleDateString('sv'); // 与 vit.js 的 dayKey 同口径
+const dayKeyShelf = () => L.localDayKey(); // 与 vit.js 的 dayKey 同口径（零 ICU 依赖）
 
 // 货架解锁判定：1 号默认开；2/3 由扩建等级派生；4 号要显式解锁且前置齐
 function shelfUnlocked(id) {
@@ -766,6 +804,41 @@ function replaceGroupOf(typeId) {
   return (FUR.FURNITURE[typeId] || {}).replaceGroup || 0;
 }
 
+// R88：跨账号协会参观点赞态（仅记在当前账号，按本地日重置，绝不写对方存档）
+function dormLikedTodayMap() {
+  const dk = L.localDayKey();
+  if (!S.dormState.likedToday || S.dormState.likedToday.day !== dk) {
+    S.dormState.likedToday = { day: dk, ids: {} };
+  }
+  if (!S.dormState.likedToday.ids || typeof S.dormState.likedToday.ids !== 'object') {
+    S.dormState.likedToday.ids = {};
+  }
+  return S.dormState.likedToday.ids;
+}
+function sendOtherDormDetail(conn, acc) {
+  const liked = dormLikedTodayMap();
+  const hasLike = liked[String(acc.roleId)] ? 1 : 0;
+  conn.sendToc('m_dorm_detail_toc', {
+    role_id: acc.roleId,
+    role_name: acc.roleName,
+    dorm_level: Math.min(3, Math.max(1, Number(acc.dorm && acc.dorm.lv) || 1)),
+    furnitures: (acc.dorm && acc.dorm.furnitures) || [],
+    slots: Number(acc.dorm && acc.dorm.slots) || 0,
+    servants: (acc.dorm && acc.dorm.servants) || [],
+    tourists: [],
+    prosperity: Number(acc.dorm && acc.dorm.prosperity) || 0,
+    like_num: hasLike,
+    has_like: hasLike,
+    use_theme: Math.min(5, Math.max(1, Number(acc.dorm && acc.dorm.useTheme) || 1)),
+    theme_lists: [{ id: 1, val: THEME_UNLOCKED }],
+    gift_time: 0,
+    indoor_plans: [],
+    outdoor_plans: [],
+    outdoor_plan: 0,
+    indoor_plan: 0,
+  });
+}
+
 module.exports = {
   handlers: {
 // ---- 协会（宿舍/Dorm）----
@@ -775,6 +848,16 @@ module.exports = {
 // dorm_level 必须发真实等级（S.dormState.lv）：客户端拿它算繁荣度上限
 // （getLevelMaxPoint）与室内地图边长（HouseScene 的 getSize）。
 m_dorm_detail_tos(conn, obj) {
+  // R88：支持参观其他本地账号的协会（String 比较兼容 32 位字符串与 64 位 BigInt）
+  const reqRole = obj && obj.role_id;
+  if (reqRole && String(reqRole) !== '0' && String(reqRole) !== String(roleId)) {
+    const other = require('../local_accounts_scan').findLocalDormByRoleId(reqRole);
+    if (other) {
+      sendOtherDormDetail(conn, other);
+      log(`[dorm] 拜访本地账号协会 role_id=${other.roleId}(${other.roleName}) Lv${other.dorm.lv} 繁荣度=${other.dorm.prosperity}`);
+      return;
+    }
+  }
   // 休息位结算（二百七十四）：满足度自动上涨 + 收集掷骰——打开协会面板是主结算点之一。
   // 锚点在每只誓灵身上，重复调用零增量零推送；异常不阻塞面板。
   try { require('./feeling').restSettle(conn); } catch (e) { log(`[dorm] 休息结算异常：${e.message}`); }
@@ -830,15 +913,21 @@ m_lobby_furniture_buy_tos(conn, obj) {
   });
   log(`[dorm] ${opType === 2 ? '购买' : '制造'}家具 ${furnitureId}(${meta.name}) 入仓库 ×1（现 ${S.dormState.warehouse[furnitureId]}）`);
 },
-// 摆设编辑：fur_id 已存在=移动/换型，不存在=从仓库取出新件。回 updates（客户端局部刷新）
+// 摆设编辑：fur_id 已存在且 pos=0=单件收回回仓（HouseScene.onCancel）；已存在且 pos>0=移动/换型；
+// 不存在且 pos>0=从仓库取出新件。回 updates/removed 后立即按 before ∪ after 并集推 m_furnitures_update_toc，
+// 驱动客户端 DormMgr.updateFurnituresList 实时重算繁荣度与刷新仓库余量（R67）。
 m_dorm_rearrange_tos(conn, obj) {
-  const furId = (obj && obj.fur_id) || 0;
-  const typeId = (obj && obj.type_id) || 0;
-  const pos = (obj && obj.pos) || 0;
+  const furId = Number((obj && obj.fur_id) || 0);
+  const typeId = Number((obj && obj.type_id) || 0);
+  const pos = Number((obj && obj.pos) || 0);
   const removed = [];
+  const beforeSnap = snapshotWarehouseCounts();
   dormEditBegin(); // 编辑动作先保证有撤销点（D-3，快照实现在本文件 warehouseContent 一带）
-  let f = S.dormState.furnitures.find(x => x.fur_id === furId);
-  if (!f && typeId) {
+  let f = S.dormState.furnitures.find(x => Number(x.fur_id) === furId);
+  if (!f && pos === 0) {
+    // 审慎防御：未落盘的新建临时件绝不允许以 pos=0 走"新摆放"分支
+    log(`[dorm] 摆放被拒：新建件 pos=0 非法（type=${typeId} fur_id=${furId}）`);
+  } else if (!f && typeId) {
     // 新摆放：扣仓库库存（有货才放）
     const stock = S.dormState.warehouse[typeId] || 0;
     if (stock > 0) {
@@ -861,6 +950,18 @@ m_dorm_rearrange_tos(conn, obj) {
       // D-2（协会清单）：库存不足的静默拒绝补日志——回包形状不变（updates:[]/removed:[]），
       // 旧实现"点了没反应"在日志里查无痕迹。
       log(`[dorm] 摆放被拒：家具 ${typeId} 仓库无货（fur_id=${furId}）`);
+    }
+  } else if (f && pos === 0) {
+    // R67 单件收回（HouseScene.onCancel：fur_id<=10000 置 tempRotate=0, tilePos=(0,0) → pos=0）
+    const meta = FUR.FURNITURE[f.type_id];
+    if (meta && NON_GRANTABLE_FURNITURE_KINDS.has(Number(meta.kind))) {
+      log(`[dorm] 收回被拒：不可收回的系统建筑/占位件 type=${f.type_id} fur_id=${furId}`);
+    } else {
+      S.dormState.furnitures = S.dormState.furnitures.filter(x => x !== f);
+      S.dormState.warehouse[f.type_id] = (S.dormState.warehouse[f.type_id] || 0) + 1;
+      removed.push(f.fur_id);
+      log(`[dorm] 单件收回家具 ${f.type_id}（fur_id=${f.fur_id}）回仓库（现 ${S.dormState.warehouse[f.type_id]}）`);
+      f = null;
     }
   } else if (f) {
     if (typeId && typeId !== f.type_id) {
@@ -890,10 +991,11 @@ m_dorm_rearrange_tos(conn, obj) {
   conn.sendToc('m_dorm_rearrange_toc', {
     dorm_id: (obj && obj.dorm_id) || 1,
     updates: f ? [f] : [],
-    // 必须回传被顶掉的旧件：客户端 m_dorm_rearrange_toc 里 DormMgr.removeFurnitures(removed)
-    // 才会把旧件从本地列表摘掉，预览不会残留旧墙纸。
+    // 必须回传被顶掉或收回的旧件：客户端 m_dorm_rearrange_toc 里 DormMgr.removeFurnitures(removed)
+    // 才会把旧件从本地列表摘掉，预览不会残留。
     removed,
   });
+  pushFurnituresDiff(conn, beforeSnap);
 },
 // 保存/切换摆设（op：0=取消、1=保存当前布局、2=套用方案）。
 // 客户端 m_dorm_save_toc 的分支：op=1 弹「保存成功」+ updateFurnitures；op=2 会
@@ -903,31 +1005,31 @@ m_dorm_rearrange_tos(conn, obj) {
 // （`DormPlanVO.inUse()` 靠它显示"使用中"），所以必须回真实的当前方案 id，不能恒 0。
 m_dorm_save_tos(conn, obj) {
   const op = Number((obj && obj.op) || 0);
+  let saveBeforeSnap = null;
   // op=1（保存）：把当前场景布局写回"当前方案"，这样编辑完再切走/切回不会丢
   if (op === 1) {
     const cur = currentPlan();
     if (cur) { cur.furnitures = cloneFurnitures(S.dormState.furnitures); saveState(); }
+    // R67（审计补充注记②）：用编辑前快照经统一 pushFurnituresDiff 出口做最终对账（含零值消失项），
+    // 而不推只含非零条目的 warehouseContent() 全量，杜绝客户端残留已归零旧键。
+    if (S.dormState.editBackup) {
+      saveBeforeSnap = snapshotWarehouseCounts(S.dormState.editBackup.furnitures, S.dormState.editBackup.warehouse);
+    }
     S.dormState.editBackup = null; // 保存 = 提交，撤销点清掉（D-3）
   } else if (op === 2) {
     S.dormState.editBackup = null; // 套用方案 = 基线更换（与 change_plan 同口径）
   } else if (op === 0 && S.dormState.editBackup) {
     // op=0 取消：回滚到编辑前（D-3）。客户端 op=0 分支只 updateFurnitures ⇒ 先还原再回包
-    // 即可让场景回到编辑前；仓库数量变化补 furnitures_update 增量（增量含"被回仓的 type_id"，
-    // 只比 restored 少比 current 多都会漏——D16b 口径：全集 diff）。
+    // 即可让场景回到编辑前；仓库/已摆变化走 before ∪ after 并集 diff（含归零项，R67）。
     const bak = S.dormState.editBackup;
-    const before = warehouseContent();
+    const beforeSnap = snapshotWarehouseCounts();
     S.dormState.furnitures = bak.furnitures;
     S.dormState.warehouse = bak.warehouse;
     S.dormState.nextFurId = bak.nextFurId;
     S.dormState.editBackup = null;
     saveState();
-    const bMap = new Map(before.map(e => [e.id, e]));
-    const changed = warehouseContent().filter(e => {
-      const b = bMap.get(e.id);
-      return !b || b.val !== e.val || b.type !== e.type;
-    });
-    if (changed.length) conn.sendToc('m_furnitures_update_toc', { content: changed });
-    log(`[dorm] 取消摆设编辑：回滚到编辑前（${bak.furnitures.length} 件，仓库增量 ${changed.length} 类）`);
+    const diffCount = pushFurnituresDiff(conn, beforeSnap);
+    log(`[dorm] 取消摆设编辑：回滚到编辑前（${bak.furnitures.length} 件，仓库/已摆增量 ${diffCount} 类）`);
   }
   conn.sendToc('m_dorm_save_toc', {
     dorm_id: (obj && obj.dorm_id) || 1,
@@ -937,6 +1039,7 @@ m_dorm_save_tos(conn, obj) {
     indoor_plan: currentPlanId('inside'),
     theme: S.dormState.useTheme,
   });
+  if (saveBeforeSnap) pushFurnituresDiff(conn, saveBeforeSnap);
 },
 // ---- 主题：切换 / 解锁（DormOperateView 摆设页右侧"主题"标签）----
 // 客户端 m_theme_select_toc 是**空实现**（只 return），所以切完不会自己重绘——
@@ -1043,7 +1146,7 @@ m_dorm_add_plan_tos(conn, obj) {
   log(`[dorm] 新建摆设方案 ${id}（${plan.name}，side=${side}，${furnitures.length} 件`
     + `${srcId ? `，复制自 ${srcId}` : '，空布局'}）`);
 },
-// 切换方案：把该方案的布局整份换到场景上，并用 save_toc(op=2) 让客户端重绘
+// 切换方案：把该方案的布局整份换到场景上，并用 save_toc(op=2) + 并集家具增量刷新场景与繁荣度（R67）
 m_dorm_change_plan_tos(conn, obj) {
   const side = Number((obj && obj.out_door) || 0);
   const id = Number((obj && obj.id) || 0);
@@ -1054,6 +1157,7 @@ m_dorm_change_plan_tos(conn, obj) {
     conn.sendToc('m_common_reply_toc', { proto_id: 0 });
     return;
   }
+  const beforeSnap = snapshotWarehouseCounts();
   // 切走前先把当前场景存回"原来那个方案"，否则玩家编辑过的布局会丢
   const prev = currentPlan();
   if (prev && Number(prev.id) !== id) prev.furnitures = cloneFurnitures(S.dormState.furnitures);
@@ -1074,6 +1178,7 @@ m_dorm_change_plan_tos(conn, obj) {
     indoor_plan: currentPlanId('inside'),
     theme: S.dormState.useTheme,
   });
+  pushFurnituresDiff(conn, beforeSnap);
   log(`[dorm] 切换摆设方案 → ${id}（${plan.name}，${plan.furnitures.length} 件）`);
 },
 // 删除方案：客户端 DormPlanView.onClickBtnDel 会先本地拦"最后一个方案不能删"
@@ -1897,22 +2002,65 @@ m_dorm_get_reward_tos(conn, obj) {
   log(`[dorm] 誓灵小惊喜领取 servant=${sid}：${collectDescribe(g.items)}`
     + `${g.silver ? `（金币入账 ${g.silver}）` : ''}${g.vit ? `（体力 +${g.vit}）` : ''}`);
 },
-// 陌生人列表（DormVisitPopupPanel.open ← DormPanel.btnVisit）：本地服无其他玩家。
-// 客户端 updateVisitPopupPanel(list) 空表安全（列表空，面板能正常开关）。
-// 兜底 defaultFill 也是 {list:[]}，这里显式回一份，避免依赖兜底的告警噪音。
+// 陌生人列表（DormVisitPopupPanel.open ← DormPanel.btnVisit，R88 D5-A）：
+// 扫描其他本地账号存档返回可拜访列表（只读；p_brief_friend_info.avatar 为 C1 单对象，dorm_lv 严格 1..3）。
 m_dorm_stranger_list_tos(conn) {
-  conn.sendToc('m_dorm_stranger_list_toc', { list: [] });
+  const others = require('../local_accounts_scan').scanLocalDorms(20);
+  const list = others.map(acc => ({
+    role_id: acc.roleId,
+    role_name: acc.roleName,
+    role_level: Math.max(1, Number(acc.roleLevel) || 1),
+    login_time: Number(acc.lastLoginAt) || 0,
+    offline_time: Number(acc.lastLoginAt) || 0,
+    is_online: 0,
+    titles: Array.isArray(acc.titles) ? acc.titles : [],
+    intro: '',
+    servant_id: 0,
+    type: 0,
+    star: 0,
+    level: 0,
+    relic_level: 0,
+    energy_point: 0,
+    overstep: 0,
+    skin_id: 0,
+    prosperity: Number(acc.dorm && acc.dorm.prosperity) || 0,
+    dorm_lv: Math.min(3, Math.max(1, Number(acc.dorm && acc.dorm.lv) || 1)),
+    medals: [],
+    tower_helper_id: 0,
+    tower_helper_skin_id: 0,
+    tower_helper_lv: 0,
+    avatar: acc.avatar, // C1 单对象 p_avatar（绝不套数组）
+    extra: [],
+  }));
+  conn.sendToc('m_dorm_stranger_list_toc', { list });
+  log(`[dorm] 协会拜访陌生人列表：返回 ${list.length} 个本地其他账号`);
 },
-// ---- 以下两条是**显式拒绝**，不是功能实现 ----
-// 理由：兜底回包在这两条上会造成"假成功"或崩溃，比拒绝更糟。
-//
-// m_dorm_like_tos{target_id}：客户端 m_dorm_like_toc **到包即弹「点赞成功」**（无条件 addTips），
-// 然后 updateLike(target_id, num)。本地服没有其他玩家（dorm_list 只有自己），生产不出有意义的
-// 点赞数；发默认值 {target_id:0,num:0} 就是"提示成功但状态没变"（D11 类假成功）。
-// ⇒ 回 m_common_reply_toc（客户端静默，只有 1 秒等待被复位）。
-m_dorm_like_tos(conn) {
-  log('[dorm] 点赞：本地服无其他玩家，显式拒绝（避免客户端弹假「点赞成功」）');
-  conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+// R88：拜访其他本地账号协会时支持每日 1 次点赞（记录在当前账号，绝不写对方存档；
+// 重复点赞或对自己/未知目标显式拒绝，避免 D11 假成功）。
+m_dorm_like_tos(conn, obj) {
+  const targetId = obj && obj.target_id;
+  if (!targetId || String(targetId) === '0' || String(targetId) === String(roleId)) {
+    log('[dorm] 点赞被拒：目标无效或为自己');
+    conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+    return;
+  }
+  const other = require('../local_accounts_scan').findLocalDormByRoleId(targetId);
+  if (!other) {
+    log(`[dorm] 点赞被拒：未找到本地账号 target_id=${targetId}`);
+    conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+    return;
+  }
+  const liked = dormLikedTodayMap();
+  const key = String(other.roleId);
+  if (liked[key]) {
+    log(`[dorm] 点赞被拒：今日已给 ${other.roleName}(${key}) 点过赞`);
+    conn.sendToc('m_common_reply_toc', { proto_id: 0 });
+    return;
+  }
+  liked[key] = 1;
+  saveState();
+  conn.sendToc('m_dorm_like_toc', { target_id: other.roleId, num: 1 });
+  log(`[dorm] 参观协会点赞成功 → ${other.roleName}(${key})（仅记当前账号，不写源档）`);
 },
 // m_dorm_unlock_tos{dorm_id}：开"第二间休息室"。本版只有一个协会（dorm_list 恒 1 条），
 // 客户端要是拿到 dorm_toc 反而会往 dormList 里塞第二条。而 **兜底** `{dorm:[]}` 会让客户端

@@ -353,9 +353,9 @@ const handlers = {
       }
     }
 
-    // 6. 其他阶段目标推进（Step 2/3/4/6）
+    // 6. 其他阶段目标推进（Step 2/3/4；Step 5 摸鱼公主与 Step 6 城堡管家均由战斗结算推进/发奖）
     const stepCfg = LTY.LTY_STEPS[lty.step];
-    if (stepCfg && lty.step > 1 && lty.step !== 5) {
+    if (stepCfg && lty.step > 1 && lty.step < 5) {
       let reached = false;
       if (lty.step === 2 && (lty.pos === 25017 || lty.pos === 34029 || eventId === 4)) {
         reached = true;
@@ -363,11 +363,6 @@ const handlers = {
         reached = true;
       } else if (lty.step === 4 && (lty.pos === 73068 || eventId === 11)) {
         reached = true;
-      } else if (lty.step === 6 && (lty.pos === 71068 || eventId === 11)) {
-        if (lty.daily_step6 < 10) {
-          reached = true;
-          lty.daily_step6++;
-        }
       }
 
       if (reached && !lty.claimed[lty.step]) {
@@ -626,8 +621,14 @@ function selTeamOf(copyId) {
 // m_copy_fight_tos 的 collab 分支：校验 → 扣费 → 合成 mapState → 委托 map_fight 建会话
 function enterFight(conn, copyId, cfg, obj) {
   const meta = cfg.collab;
-  const s = st();
+  const s = st(); // L57-L64 已完成跨日清零 daily_step6
   if (!entryOk(conn, copyId, cfg)) return;
+  // R103：Step 6 管家的训练每日 10 次硬上限（防重放 m_copy_fight_tos 绕过 move_dst 检查）
+  if (meta.family === 'lty-princess' && s.lty && s.lty.step === 6 && (s.lty.daily_step6 || 0) >= 10) {
+    conn.sendToc('m_common_error_toc', { code: ERR_TIMES });
+    log(`[collab] 拒绝：管家的训练今日 ${s.lty.daily_step6}/10 次已用尽`);
+    return;
+  }
   // 体力只扣一次：init_barrier/prepare 路径已付（collabPaid），直接 toFight 的新会话在这里付；
   // 达拉崩吧（lty-*）地图内接敌官方不扣体力
   const isLty = meta.family === 'lty-dragon' || meta.family === 'lty-princess';
@@ -740,11 +741,21 @@ function settleCollab(conn, stFight, cfg) {
       scoreAdds.push(200);
       log('[collab] 战胜摸鱼的公主(高难)！达拉崩吧通关并推进到 Step 6，发放天钿与飞翔之音头像框！');
     } else if (s.lty.step === 6) {
-      // Step 6 管家的训练（每日 10 次）：每次胜利计 1 次并发训练奖励
-      commits.push(() => { s.lty.daily_step6 = (s.lty.daily_step6 || 0) + 1; });
-      rewards.push([20000905, 2]);
-      scoreAdds.push(20);
-      log(`[collab] 管家的训练第 ${s.lty.daily_step6}/10 次胜利（+2 包子道具 +20 包子积分）`);
+      // R103 / D8-A：Step 6 管家的训练（每日 10 次）——step 保持 6（CfgActivity.LTYTheaterTipsRewards 仅 6 条）
+      if ((s.lty.daily_step6 || 0) >= 10) {
+        log(`[collab] 管家的训练结算兜底拦截：今日已达 ${s.lty.daily_step6}/10 次，不再发放奖励`);
+      } else {
+        const nextDaily = (s.lty.daily_step6 || 0) + 1;
+        commits.push(() => {
+          s.lty.daily_step6 = nextDaily;
+          s.lty.claimed[6] = true;
+        });
+        for (const rw of (LTY.LTY_STEPS[6].rewards || [])) {
+          rewards.push([rw.id, rw.num]);
+        }
+        scoreAdds.push(20);
+        log(`[collab] 管家的训练第 ${nextDaily}/10 次胜利（发放 Step 6 全 4 项奖励 + 20 包子积分）`);
+      }
     }
   }
   // 发放：结算面板展示（st.itemRewards/silverReward/dropServants）+ 实发（与 daily_copy 同口径）

@@ -1091,9 +1091,12 @@ function fullBriefKey(conn) {
 function scrubLegacyBagRewards() {
   const TK = require('../data/servant_token_data');
   const TD = require('../data/title_data');
+  const F2 = require('../data/form2_uncovered_data');
+  const FUR = require('../data/dorm_furniture_data').FURNITURE;
+  const DORM = require('./dorm');
   const TITLE = require('./title');
   const SV = require('./servant');
-  let servants = 0, titles = 0, removed = 0, silver = 0, boxes = 0;
+  let servants = 0, titles = 0, furnitures = 0, removed = 0, silver = 0, boxes = 0;
   const dropped = [];
   const kept = [];
   for (const g of S.bagGoods) {
@@ -1114,6 +1117,25 @@ function scrubLegacyBagRewards() {
       removed++;
       continue;
     }
+    // 纪念/联动家具壳（form=2 展示壳，R103 存量自愈）：转入协会仓库，超出 maxNum 折银并移除死道具
+    const furMap = F2.FURNITURE_ITEM_MAP && F2.FURNITURE_ITEM_MAP[tid];
+    if (furMap) {
+      const n = Math.max(1, Math.floor(Number(g.cur_num) || 1));
+      const maxNum = Number((FUR[furMap.furId] || {}).maxNum) || 1;
+      for (let i = 0; i < n; i++) {
+        const inWh = Number((S.dormState && S.dormState.warehouse && S.dormState.warehouse[furMap.furId]) || 0);
+        const placed = ((S.dormState && S.dormState.furnitures) || []).filter(f => Number(f.type_id) === furMap.furId).length;
+        if (inWh + placed < maxNum && DORM.grantFurniture(null, furMap.furId, 1)) {
+          furnitures++;
+        } else {
+          const dupSilver = furMap.dupSilver || 1000;
+          S.roleAsset.silver = (Number(S.roleAsset.silver) || 0) + dupSilver;
+          silver += dupSilver;
+        }
+      }
+      removed++;
+      continue;
+    }
     // 进化素材Lv1/2/3（20000900~902，二百七十八）：官方奖励表遗留死箱（客户端 link=0 无任何
     // 消费口，见 lib.js DEAD_BOX_SUBSTITUTE 注释）。存量堆叠**原地转换**成同档百变素材模型
     // （数量/gid 不变，改 type_id+bag_type）——非"删除重发"路径，客户端随本次登录的背包
@@ -1128,8 +1150,8 @@ function scrubLegacyBagRewards() {
   if (!removed && !boxes) return;
   S.bagGoods = kept;
   saveState();
-  log(`[login] 存量自愈：背包 ${removed} 项死道具 → 誓灵 ${servants} 只 / 称号 ${titles} 个`
-    + `${silver ? `（重复称号折银 ${silver}）` : ''}${dropped.length ? `；丢弃非法 ${dropped.join(',')}` : ''}`
+  log(`[login] 存量自愈：背包 ${removed} 项死道具 → 誓灵 ${servants} 只 / 称号 ${titles} 个 / 家具 ${furnitures} 件`
+    + `${silver ? `（重复折银 ${silver}）` : ''}${dropped.length ? `；丢弃非法 ${dropped.join(',')}` : ''}`
     + `${boxes ? `；进化素材箱→百变素材模型 ${boxes} 条` : ''}`);
 }
 

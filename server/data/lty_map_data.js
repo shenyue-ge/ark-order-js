@@ -88,7 +88,7 @@ const LTY_STEPS = [
       { id: 45040066, num: 1 },
       { id: 31000024, num: 1 }
     ],
-    targetPos: 71068,
+    targetPos: 85080,
   }
 ];
 

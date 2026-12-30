@@ -18,7 +18,8 @@ const HD = require('./head_data');
 const EX_TICKET_IDS = new Set([60000021, 60000199]);
 
 // 纪念家具道具（form=2 展示壳 → 协会真实家具 typeId + 重复折现银币）：
-// 『晨曦之终·冥黯之始』点唱机与『Do』~『Do+』八音块（真机 CfgItems × CfgHouseFurniture 实证）
+// 1) 『晨曦之终·冥黯之始』点唱机与『Do』~『Do+』八音块（真机 CfgItems × CfgHouseFurniture 实证）
+// 2) 『方舟指令×Vsinger』远音定制全系列 19 件家具（R103 / D-G1-A′ 收口，dupSilver 沿用晨曦之终 2000/1000 档位）
 const FURNITURE_ITEM_MAP = {
   45000005: { furId: 200007, dupSilver: 2000, name: '点唱机' },
   45000006: { furId: 200008, dupSilver: 1000, name: '『Do』' },
@@ -29,6 +30,26 @@ const FURNITURE_ITEM_MAP = {
   45000011: { furId: 200013, dupSilver: 1000, name: '『Ra』' },
   45000012: { furId: 200014, dupSilver: 1000, name: '『Si』' },
   45000013: { furId: 200015, dupSilver: 1000, name: '『Do+』' },
+  // Vsinger（远音）全系列 19 件（45000017/18 CfgItems.data=[] 按 CfgHouseFurniture 对应 200017/200018）
+  45000017: { furId: 200017, dupSilver: 2000, name: '远音大舞台' },
+  45000018: { furId: 200018, dupSilver: 2000, name: '天钿(家具)' },
+  45010006: { furId: 10006, dupSilver: 2000, name: '远音墙纸' },
+  45020006: { furId: 20006, dupSilver: 2000, name: '远音地板' },
+  45030021: { furId: 30021, dupSilver: 1000, name: '远音店门' },
+  45030022: { furId: 30022, dupSilver: 1000, name: '远音装饰画' },
+  45040061: { furId: 40061, dupSilver: 1000, name: '远音扭蛋机' },
+  45040062: { furId: 40062, dupSilver: 1000, name: '远音杂物架' },
+  45040063: { furId: 40063, dupSilver: 1000, name: '远音星桌' },
+  45040064: { furId: 40064, dupSilver: 1000, name: '远音水晶屏' },
+  45040065: { furId: 40065, dupSilver: 1000, name: '远音小音箱' },
+  45040066: { furId: 40066, dupSilver: 1000, name: '远音大音箱' },
+  45040067: { furId: 40067, dupSilver: 1000, name: '远音架子鼓' },
+  45040068: { furId: 40068, dupSilver: 1000, name: '远音键盘' },
+  45040069: { furId: 40069, dupSilver: 1000, name: '远音贝斯' },
+  45040070: { furId: 40070, dupSilver: 1000, name: '远音玩具琴' },
+  45040071: { furId: 40071, dupSilver: 1000, name: '远音矮凳' },
+  45040072: { furId: 40072, dupSilver: 1000, name: '远音地毯' },
+  45045020: { furId: 45020, dupSilver: 1000, name: '远音白鹤芋' },
 };
 
 // 协会主题解锁道具（form=2 展示壳 → dorm.js THEMES 主题 ID + 重复折现银币）

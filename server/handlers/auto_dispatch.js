@@ -88,7 +88,8 @@ function fightingOf(a) {
 }
 
 // ---- 结果模拟（分块跑，一次 tick 最多 60 ms；[stall] 阈值 250 ms）----
-const JOB = { conn: null, a: null, idx: 0, rows: [], done: false };
+const JOB = { conn: null, a: null, idx: 0, rows: [], done: false, targetTimes: null, aborted: false };
+const SERVANT_DISPLAY_BASE = 30000000; // OutCardVO / DormAutoRewardSettlementVO 誓灵展示道具偏移
 
 function sumItems(list) {
   const m = new Map();
@@ -106,10 +107,16 @@ function simulateRun(a, runIdx) {
   const points = Array.isArray(a.points) && a.points.length ? a.points : pointsOf(a.barrier_id);
   const teamIds = a.team_ids;
   const paid = paidPerRun(teamIds, barrier);
-  const items = [];
+  // D1-A1（R69）：单轮实耗取与预扣同源的 1× maxTeamCost（单队与手动出击完全对等；多队同源惠民），
+  // 差额在 finalize() 通过 V.addVit(conn, returnTotal) 实账返还并在结算面板明示。
+  const oneRunCost = points.length > 0 ? Math.round(paid / points.length) : 0;
+  const grantItems = [];   // 走 vit.grantItemRewards 的常规掉落 + 金币 + 御灵士经验（不含誓灵伪道具）
+  const displayItems = []; // 结算面板展示（常规掉落 + 誓灵展示项 30000000+type + 金币 + 经验）
+  const droppedServants = [];
   const expMap = new Map();
   let aliveMap = new Map();
-  let silver = 0, roleExp = 0, useVit = 0, rounds = 0;
+  let silver = 0, roleExp = 0, rounds = 0;
+  let ranAny = false;
   let win = true;
   let record = null;
   // 成就纯内存聚合（simulateRun 严守不碰存档，由 finalize 一次性落盘）
@@ -122,11 +129,10 @@ function simulateRun(a, runIdx) {
 
   for (let i = 0; i < points.length; i++) {
     const teamId = teamIds[i % teamIds.length];
-    const cost = AF.teamCostOf(teamId);
     // 录像一律录（失败的那一场才是官方文案里"最后一次派遣失败"的回放），只保留最后一场
     const r = AF.runBattle({ barrierId: barrier, fightId: points[i], teamId, captureRecord: true });
     if (!r) { win = false; break; }
-    useVit += cost;
+    ranAny = true;
     rounds += r.rounds;
     if (r.win) {
       killsTotal += Number(r.kills) || 0;
@@ -146,21 +152,41 @@ function simulateRun(a, runIdx) {
         bossCleared = true;
         bossTeamId = teamId;
       }
+      // R68：主线誓灵掉落（独立于 grantItems，防 grantGoods 双发或写入 bagGoods 幽灵）
+      const sDrops = AF.rollBarrierServantDrops(barrier, points[i]);
+      for (const st of sDrops) {
+        droppedServants.push(st);
+        displayItems.push({ type: SERVANT_DISPLAY_BASE + st, num: 1 });
+      }
     }
     const rw = AF.battleRewards(barrier, points[i], r.kills, r.enemyNature, teamId);
     silver += rw.silver;
     roleExp += rw.roleExp;
-    for (const it of rw.items) if (Number(it.num) > 0) items.push({ type: Number(it.type), num: Number(it.num) });
+    for (const it of rw.items) {
+      if (Number(it.num) > 0) {
+        const entry = { type: Number(it.type), num: Number(it.num) };
+        grantItems.push(entry);
+        displayItems.push(entry);
+      }
+    }
     for (const e of r.servantExp) expMap.set(e.id, (expMap.get(e.id) || 0) + e.gained);
     aliveMap = new Map(r.servantExp.map(e => [e.id, e.alive]));
     if (r.record) record = r.record;
     if (!r.win) { win = false; break; }
   }
 
+  const useVit = ranAny ? oneRunCost : 0;
+
   // 金币 / 御灵士经验也进 items（结算面板逐条展示，发放走 grantItemRewards 单口）
   const V = require('../data/vit_data');
-  if (silver > 0) items.push({ type: V.ITEM_SILVER, num: silver });
-  if (roleExp > 0) items.push({ type: V.ITEM_ROLE_EXP, num: roleExp });
+  if (silver > 0) {
+    grantItems.push({ type: V.ITEM_SILVER, num: silver });
+    displayItems.push({ type: V.ITEM_SILVER, num: silver });
+  }
+  if (roleExp > 0) {
+    grantItems.push({ type: V.ITEM_ROLE_EXP, num: roleExp });
+    displayItems.push({ type: V.ITEM_ROLE_EXP, num: roleExp });
+  }
 
   // 誓灵经验：p_fight_result_servant_exp{id, skin_id, level, is_alive, exp, exp_type}
   // level 用"这一轮之后"的等级（虚拟推进，不写真档；真档在 finalize 一次性 apply）
@@ -187,13 +213,17 @@ function simulateRun(a, runIdx) {
     nth: runIdx + 1,
     use_vit: useVit,
     return_vit: Math.max(0, paid - useVit),
-    items: sumItems(items),
+    items: sumItems(displayItems),
     servants_exp: servantsExp,
-    is_win: win ? 1 : 0,
+    // R68：DormDispatchSettlementPanel 按 1-indexed 查 {[1]=胜利,[2]=失败,[3]=中止}，战败必须发 2（禁止发 0）
+    is_win: win ? 1 : 2,
     rounds,
     // 以下内部字段不发给客户端
-    ran: points.length && useVit > 0,
+    ran: ranAny && useVit > 0,
     record,
+    grantItems: sumItems(grantItems),
+    droppedServants,
+    achv: { killsTotal, killNature, maxHit, bossCleared, bossTeamId, achvChallenge },
   };
 }
 
@@ -204,38 +234,44 @@ function progress(conn, a, left) {
 function pump() {
   const job = JOB;
   if (!job.a) return;
+  const limit = job.targetTimes != null ? Math.min(Number(job.a.times) || 0, Math.max(0, Number(job.targetTimes) || 0)) : Number(job.a.times) || 0;
   const t0 = Date.now();
-  while (!job.done && job.idx < job.a.times && Date.now() - t0 < 60) {
+  while (!job.done && job.idx < limit && Date.now() - t0 < 60) {
     let row;
     try {
       row = simulateRun(job.a, job.idx);
     } catch (e) {
       log('[auto] 模拟异常终止：' + (e && e.stack || e));
-      row = { nth: job.idx + 1, use_vit: 0, return_vit: 0, items: [], servants_exp: [], is_win: 0, rounds: 0, ran: false, record: null };
+      row = { nth: job.idx + 1, use_vit: 0, return_vit: 0, items: [], grantItems: [], droppedServants: [], servants_exp: [], is_win: 2, rounds: 0, ran: false, record: null, achv: null };
     }
     job.idx++;
     job.rows.push(row);
-    if (job.a.is_fail_stop && !row.is_win) job.done = true;
-    if (!job.done) progress(job.conn, job.a, job.a.times - job.idx);
+    if (job.a.is_fail_stop && row.is_win !== 1) job.done = true;
+    if (!job.done) progress(job.conn, job.a, limit - job.idx);
   }
-  if (!job.done && job.idx < job.a.times) { setImmediate(pump); return; }
+  if (!job.done && job.idx < limit) { setImmediate(pump); return; }
   finalize(job);
 }
 
 function finalize(job) {
   const conn = job.conn;
   const a = job.a;
+  const aborted = !!job.aborted;
   job.a = null; // 立刻释放，避免重入
+  job.targetTimes = null;
+  job.aborted = false;
+  if (!a || a.claimed) return; // 幂等防重入：已领奖不重复发奖/退费
   const rows = job.rows;
-  // 极端情况：一次都没跑（首场就崩）也要给客户端一条，否则 mopTimes=0 崩面板
-  if (!rows.length) rows.push({ nth: 1, use_vit: 0, return_vit: 0, items: [], servants_exp: [], is_win: 0, rounds: 0, ran: false, record: null });
+  // 极端情况：一次都没跑（首场就崩）也要给客户端一条，否则 mopTimes=0 崩面板；is_win 必须为合法枚举 2/3
+  if (!rows.length) rows.push({ nth: 1, use_vit: 0, return_vit: 0, items: [], grantItems: [], droppedServants: [], servants_exp: [], is_win: aborted ? 3 : 2, rounds: 0, ran: false, record: null, achv: null });
 
   const finished = rows.length;
   const usedVit = rows.reduce((s, r) => s + (Number(r.use_vit) || 0), 0);
-  const paidPer = paidPerRun(a.team_ids, Number(a.barrier_id));
   const useTotal = usedVit;
   const returnTotal = Math.max(0, Number(a.paid_vit) - usedVit);
-  const items = sumItems(rows.flatMap(r => r.items || []));
+  const displayItems = sumItems(rows.flatMap(r => r.items || []));
+  const grantItems = sumItems(rows.flatMap(r => r.grantItems || []));
+  const allDroppedTypes = rows.flatMap(r => r.droppedServants || []);
   const lastRow = rows[rows.length - 1];
   const record = lastRow.record || null;
   if (record) {
@@ -245,9 +281,9 @@ function finalize(job) {
     record.ts = now();
   }
 
-  // ---- 发奖（唯一出口：grantItemRewards 已收口 货币/积分/凭证/道具/称号盒）----
+  // ---- 发奖（唯一出口：grantItemRewards 只发常规掉落+货币+经验，不含誓灵展示项防双发）----
   try {
-    if (items.length) require('./vit').grantItemRewards(conn, items, 1);
+    if (grantItems.length) require('./vit').grantItemRewards(conn, grantItems, 1);
   } catch (e) { log('[auto] 发奖异常：' + (e && e.stack || e)); }
 
   // ---- 誓灵经验：按 id 汇总后一次性 apply ----
@@ -265,11 +301,58 @@ function finalize(job) {
   if (changes.length) { try { pushServantChanges(conn, changes); } catch (e) { /* 忽略 */ } }
   // 御灵士经验：grantItemRewards 已按 30000001 完成落账并推送 exp_change / levelup(+limit+vit)，不再重复推 exp_change
 
-  // ---- 券：未跑的「次」全额退 ----
+  // ---- 退费（R68/R69：未跑轮次的扫荡券 + 差额体力 returnTotal 一并实账返还）----
   const refundTicket = Math.max(0, Number(a.times) - finished);
-  if (refundTicket > 0) {
-    const g = grantGoods(AD.TICKET_ID, refundTicket, conn);
-    try { pushGoodsUpdate(conn, g || [], 3); } catch (e) { /* 忽略 */ }
+  try {
+    if (returnTotal > 0) require('./vit').addVit(conn, returnTotal);
+    if (refundTicket > 0) {
+      const g = grantGoods(AD.TICKET_ID, refundTicket, conn);
+      pushGoodsUpdate(conn, g || [], 3);
+    }
+  } catch (e) { log('[auto] 退费异常：' + (e && e.stack || e)); }
+
+  // ---- R68 誓灵掉落入档（D7 纪律：先建卡入档 + markPendingAnnounce，待 m_copy_auto_reward_toc 后再宣告）----
+  const droppedBriefs = [];
+  const droppedFirstFlags = [];
+  const droppedIds = [];
+  let altarMod = null;
+  let handbookMod = null;
+  if (allDroppedTypes.length) {
+    try {
+      const servantMod = require('./servant');
+      handbookMod = require('./handbook');
+      altarMod = require('./altar');
+      const prog = progressOf(Number(a.barrier_id));
+      const seenInBatch = new Set();
+      for (const dropType of allDroppedTypes) {
+        const dt = Number(dropType);
+        const isFirst = (!seenInBatch.has(dt) && !handbookMod.isUnlocked(dt)) ? 1 : 0;
+        const brief = servantMod.makeServantBrief(dt);
+        if (!brief) continue;
+        seenInBatch.add(dt);
+        servantMod.grantServantBrief(brief);
+        if (!Array.isArray(prog.dropped)) prog.dropped = [];
+        if (!prog.dropped.includes(dt)) prog.dropped.push(dt);
+        droppedBriefs.push(brief);
+        droppedFirstFlags.push(isFirst);
+        droppedIds.push(brief.id);
+      }
+      if (droppedIds.length) {
+        altarMod.markPendingAnnounce(droppedIds);
+        try {
+          const MM = require('./moment');
+          MM.onServantObtained(droppedBriefs.map(b => Number(b.type)));
+          MM.checkUnlocks(conn);
+        } catch (e) { /* 言灵录异常不阻塞 */ }
+        try {
+          require('./activity').advanceMissions(conn, { gainServant: droppedBriefs.length });
+        } catch (e) { /* 任务异常不阻塞 */ }
+        try {
+          const urCount = droppedBriefs.filter(b => Math.floor(Number(b.type) / 10000) % 10 === 4).length;
+          require('./act_extra').actEvent(conn, 'gain', droppedBriefs.length, { ur: urCount });
+        } catch (e) { /* 活动异常不阻塞 */ }
+      }
+    } catch (e) { log('[auto] 誓灵掉落入档异常：' + (e && e.stack || e)); }
   }
 
   // ---- 成就统计：与发奖/落档同批一次性结清（kills/killsNature/maxHit/24xxx/25xxx/21xxx/28xxx）----
@@ -317,7 +400,7 @@ function finalize(job) {
       barrier_id: Number(a.barrier_id),
       max_times: Number(a.times),
       finish_times: finished,
-      items,
+      items: displayItems,
       use_vit: useTotal,
       return_vit: returnTotal,
       replace_list: [],
@@ -325,10 +408,30 @@ function finalize(job) {
     });
   } catch (e) { log('[auto] 回包失败（连接已断？）：' + e.message); }
   pushDetail(conn);
-  log(`[auto] 自律派遣结算 barrier=${a.barrier_id} 申请${a.times}次 实跑${finished}次`
+
+  // ---- R68 审计补充注记① + D7 宣告收尾：在 m_copy_auto_reward_toc 与 pushDetail 之后再宣告誓灵，
+  // 避免 OutCardPanel 抢先打开被结算面板顶掉；使用官方 reward_type=10 (REWARD_TYPE_AUTO_DISPATCH)，
+  // 客户端自动过滤重复 N/R/SR 且全滤空时零弹窗。仅当 conn 有效发出宣告后才 clearPendingAnnounce。----
+  if (droppedBriefs.length && conn && typeof conn.sendToc === 'function') {
+    try {
+      conn.sendToc('m_servant_update_toc', {
+        new: droppedBriefs.map((s, i) => ({ servant: s, is_first: droppedFirstFlags[i] })),
+        update: [],
+        del: [],
+        reward_type: 10, // ServantConst.REWARD_TYPE_AUTO_DISPATCH
+      });
+      if (altarMod) {
+        altarMod.clearPendingAnnounce(droppedIds);
+        altarMod.pushFameUpdates(conn);
+      }
+      if (handbookMod) handbookMod.pushRedPoints(conn);
+    } catch (e) { log('[auto] 誓灵掉落宣告失败：' + (e && e.message)); }
+  }
+
+  log(`[auto] 自律派遣结算${aborted ? '(早停)' : ''} barrier=${a.barrier_id} 申请${a.times}次 实跑${finished}次`
     + ` 体力 用${useTotal}/预付${a.paid_vit} 退${returnTotal} 券退${refundTicket}`
-    + ` 道具${items.length}类 誓灵经验${[...expTotal.values()].reduce((x, y) => x + y, 0)}`
-    + ` 录像=${record ? '有' : '无'}${returnTotal ? '' : ''}`);
+    + ` 道具${displayItems.length}类 誓灵掉落${droppedBriefs.length}只 誓灵经验${[...expTotal.values()].reduce((x, y) => x + y, 0)}`
+    + ` 录像=${record ? '有' : '无'}`);
 }
 
 module.exports = {
@@ -407,30 +510,49 @@ module.exports = {
         + `end=${a.end_time}（${AD.TIME_PER_RUN * times}s）`);
     },
 
-    // 中止：未结算时全额退（券 + 体力），不发奖。官方文案承诺"按派遣情况发奖"，
-    // 但那条要跑完才知道，v1 取"整单退"（对玩家更有利，且不会产生"白扣"投诉）
+    // 中止（R68）：按已运行时间计算已完成轮次 elapsedRuns：
+    //   · elapsedRuns === 0（不足 1 轮）：全额退券 + 全额退预付体力，清队列，不发 finish_times=0 的结算包；
+    //   · elapsedRuns >= 1（已完成 ≥1 轮）：先回 cancel_toc（保 D2），再分块模拟并结算这 elapsedRuns 轮
+    //     （发道具/经验/誓灵掉落、退余券与差额体力、推 m_copy_auto_reward_toc 弹出结算窗、保留 results/record 供翻页/回放）。
     m_copy_auto_cancel_tos(conn, obj) {
       const a = autoState();
       const crusadeId = Number((obj && obj.crusade_id) || 0);
-      if (!a || crusadeId !== N) { log(`[auto] 中止被拒(208001) crusade=${crusadeId}：队列里没有`); tips(conn, 208001); return; }
+      if (!a || a.claimed || crusadeId !== N) { log(`[auto] 中止被拒(208001) crusade=${crusadeId}：队列里没有`); tips(conn, 208001); return; }
       if (Number(a.finished) || now() >= Number(a.end_time)) {
         log('[auto] 中止被拒(208002)：已完成，请领奖（避免白丢奖励）');
         tips(conn, 208002);
         return;
       }
-      const V = require('./vit');
-      const backVit = Number(a.paid_vit) || 0;
-      if (backVit > 0) V.addVit(conn, backVit);
-      const backTicket = Number(a.paid_ticket) || 0;
-      if (backTicket > 0) {
-        const g = grantGoods(AD.TICKET_ID, backTicket, conn);
-        try { pushGoodsUpdate(conn, g || [], 3); } catch (e) { /* 忽略 */ }
+      const elapsedSec = Math.max(0, now() - Number(a.start_time || 0));
+      const elapsedRuns = Math.min(Math.max(0, Number(a.times) - 1), Math.floor(elapsedSec / AD.TIME_PER_RUN));
+      if (elapsedRuns <= 0) {
+        const V = require('./vit');
+        const backVit = Number(a.paid_vit) || 0;
+        if (backVit > 0) V.addVit(conn, backVit);
+        const backTicket = Number(a.paid_ticket) || 0;
+        if (backTicket > 0) {
+          const g = grantGoods(AD.TICKET_ID, backTicket, conn);
+          try { pushGoodsUpdate(conn, g || [], 3); } catch (e) { /* 忽略 */ }
+        }
+        setAuto(null);
+        saveState();
+        conn.sendToc('m_copy_auto_cancel_toc', { crusade_id: N });
+        pushDetail(conn);
+        log(`[auto] 自律派遣中止（未满 1 轮）barrier=${a.barrier_id}：退券${backTicket} 退体力${backVit}`);
+        return;
       }
-      setAuto(null);
-      saveState();
+      if (JOB.a) { tips(conn, 206003); return; }
       conn.sendToc('m_copy_auto_cancel_toc', { crusade_id: N });
-      pushDetail(conn);
-      log(`[auto] 自律派遣中止 barrier=${a.barrier_id}：退券${backTicket} 退体力${backVit}`);
+      JOB.conn = conn;
+      JOB.a = a;
+      JOB.idx = 0;
+      JOB.rows = [];
+      JOB.done = false;
+      JOB.targetTimes = elapsedRuns;
+      JOB.aborted = true;
+      progress(conn, a, elapsedRuns);
+      setImmediate(pump);
+      log(`[auto] 自律派遣早停结算 barrier=${a.barrier_id}：已运行 ${elapsedSec}s → 结算 ${elapsedRuns}/${a.times} 轮`);
     },
 
     m_copy_auto_reward_tos(conn, obj) {
@@ -453,6 +575,8 @@ module.exports = {
       if (JOB.a) { tips(conn, 206003); return; } // 正在算，别重入
       // 分块跑（一次 tick ≤60ms，进度 toc 兜 D2 的三秒探针）
       JOB.conn = conn; JOB.a = a; JOB.idx = 0; JOB.rows = []; JOB.done = false;
+      JOB.targetTimes = Number(a.times) || 1;
+      JOB.aborted = false;
       progress(conn, a, a.times);
       setImmediate(pump);
     },
@@ -511,5 +635,7 @@ module.exports = {
     if (!rec || Number(rec.id) !== Number(recId)) return null;
     return rec;
   },
-  resetJob() { JOB.a = null; JOB.conn = null; JOB.rows = []; JOB.idx = 0; },
+  fightingOf,
+  pushDetail,
+  resetJob() { JOB.a = null; JOB.conn = null; JOB.rows = []; JOB.idx = 0; JOB.targetTimes = null; JOB.aborted = false; },
 };

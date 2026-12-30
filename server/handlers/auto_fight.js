@@ -13,7 +13,7 @@
 //    二次扣体力 —— 600 场等于把主线结算跑 600 遍。详见 调研-自律派遣.md §5.2。
 const { S } = require('../state');
 const { log, ROLE_LEVEL, TRAIN } = require('../lib');
-const { MAP_CONFIGS } = require('../data/map_configs');
+const { MAP_CONFIGS, rollDropTier } = require('../data/map_configs');
 const { getStageDetail, rollStageDrops } = require('../data/stage_drop_data');
 const { relicBonusOf } = require('../data/relic_data');
 const FC = require('../data/fight_core');
@@ -311,4 +311,23 @@ function battleRewards(barrierId, fightId, kills, enemyNature, teamId) {
   return { silver, items, roleExp, isBoss };
 }
 
-module.exports = { FIGHT_MAX_ROUND, battlePointsOf, teamCostOf, runBattle, battleRewards, buildAllies, buildEnemies };
+// R68：自律派遣主线誓灵掉落（与 map_fight.js:3356-3372 周回口径同源，不含首通必掉与主线双倍）
+function rollBarrierServantDrops(barrierId, fightId) {
+  const cfg = MAP_CONFIGS[Number(barrierId)];
+  if (!cfg) return [];
+  const isBoss = Number(fightId) === Number(cfg.bossPoint);
+  const drops = [];
+  if (isBoss && cfg.dropServants) {
+    const tier = rollDropTier();
+    const tierPool = (tier && cfg.dropServants[tier]) || [];
+    if (tierPool.length) drops.push(tierPool[Math.floor(Math.random() * tierPool.length)]);
+  } else if (cfg.rewardServant && cfg.rewardServant.length) {
+    const dropRate = isBoss ? 0.5 : 0.25;
+    if (Math.random() < dropRate) {
+      drops.push(cfg.rewardServant[Math.floor(Math.random() * cfg.rewardServant.length)]);
+    }
+  }
+  return drops;
+}
+
+module.exports = { FIGHT_MAX_ROUND, battlePointsOf, teamCostOf, runBattle, battleRewards, rollBarrierServantDrops, buildAllies, buildEnemies };

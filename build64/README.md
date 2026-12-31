@@ -29,7 +29,7 @@ the 32-bit `build/` pipeline, with zero Jint / zero Babel ES5 transpilation.
     unchanged for arm64 Node/V8, and builds a 100% GC64 `lua_remote_frame.bin` from
     `tools/lua_remote/bc64/` + plaintext patches in `tools/lua_remote/src/` (automatically
     skipping legacy 32-bit bytecode copies)
-  - Runs all 8 factory gates in `gates/` (`①b`–`①i`)
+  - Runs all 12 factory gates in `gates/` (`①b`–`①m`)
   - `build_standalone_apk64.py` merges the cold base, original game assets (skipping
     32-bit `luascript/`), loopback `syscfg.json`, `boot.config`, `STORE`-compressed
     `assets/psbin/` & `assets/psnode/`, patched `libmain.so`, 7-permission manifest surgery,

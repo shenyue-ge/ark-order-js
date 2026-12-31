@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/shenyue-ge/ark-order-js/releases"><img src="https://img.shields.io/github/v/tag/shenyue-ge/ark-order-js?sort=semver&label=version" alt="version"></a>
+  <a href="https://github.com/shenyue-ge/ark-order-js/releases"><img src="https://img.shields.io/github/v/release/shenyue-ge/ark-order-js?label=version" alt="version"></a>
   <img src="https://img.shields.io/badge/license-CC%20BY--NC--SA%204.0-lightgrey" alt="license">
   <img src="https://img.shields.io/badge/status-maintained-brightgreen" alt="status">
 </p>
@@ -55,7 +55,7 @@ This repository merges the two halves of a personal server-repack project into o
 
 | Path | Contents |
 |---|---|
-| `server/` | Game server: entry points (`start.js`, `game_server.js`), protocol layer (`proto.js`, `etf.js`, `lib.js`), 39 protocol handlers (`handlers/`), 72 runtime data tables (`data/`), per-account saves (`accounts.js`, `save_admin.js`), HTTP router and admin endpoints |
+| `server/` | Game server: entry points (`start.js`, `game_server.js`), protocol layer (`proto.js`, `etf.js`, `lib.js`), 41 protocol handlers (`handlers/`), 77 runtime data files (`data/`), per-account saves (`accounts.js`, `save_admin.js`), HTTP router and admin endpoints |
 | `client/` | 29 plaintext Lua patch files, stored with the same relative paths as the generated remote tree they are overlaid onto |
 | `build/` | 32-bit `make.py` (single build entry), APK packaging/signing scripts, `pslocal/` (C# boot host, asset preparation, babel ES5 transpile, node binary rebuild), `data_apk/` (data pack tool), `save_manager/` and `gateprobe/` (companion APK sources) |
 | `build64/` | Pure 64-bit (`arm64-v8a`) pipeline: `make64.py` (cold+hot entry), `build_standalone_apk64.py`, `audit_arm64_apk.py`, `scripts/` (GC64 extraction, pure-Node asset prep, C#4 decompile/patch), `native/` (tolua GC64, Cubism Core check, Android 16 `JNIBridge`, Scudo `libmain.c`, `UniWebView`), and `unity_src/` (Editor builder & pure-Node `PsLocalServer`) |
@@ -109,11 +109,12 @@ python build64/make64.py --dry-run      # preflight only
 See [build64/README.md](build64/README.md) for 64-bit toolchain requirements and architecture details.
 
 `make.py` runs, in order: client Lua tree assembly (⓪), asset preparation + seeding
-fingerprint (①), the factory gates (①b–①i: frame size, Lua export surface, feature ids,
-desc-AOE, shop type ids, grantGoods conn, public-IP scan, tower enemy types), the boot
-host compile (②), icon generation (②c), packaging + signing (③), and the post-package
-permission audit (④). Every gate is fail-fast: the build refuses to produce a package
-that would break at runtime.
+fingerprint (①), the factory gates (①b–①m: frame size, Lua export surface, feature ids,
+desc-AOE, shop type ids, grantGoods conn, public-IP scan, tower enemy types, global
+enemy/servant_exp audit, HP-clamp broadcast, combat effect wire R1–R8, and zero-ICU date
+audit), the boot host compile (②), icon generation (②c), packaging + signing (③), and
+the post-package permission audit (④). Every gate is fail-fast: the build refuses to
+produce a package that would break at runtime.
 
 ## Legal notice
 
